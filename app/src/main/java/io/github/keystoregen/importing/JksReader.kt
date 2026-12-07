@@ -2,6 +2,8 @@ package io.github.keystoregen.importing
 
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
+import java.io.EOFException
+import java.io.UTFDataFormatException
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.PrivateKey
@@ -38,24 +40,40 @@ object JksReader {
         if (!MessageDigest.isEqual(digest, expected)) throw WrongPasswordException("Wrong keystore password")
 
         val input = DataInputStream(ByteArrayInputStream(body))
-        input.readInt() // magic
-        val version = input.readInt()
+        val version = try {
+            input.readInt() // magic
+            input.readInt()
+        } catch (e: EOFException) {
+            throw IllegalArgumentException("Corrupt JKS keystore: file is truncated", e)
+        }
         require(version == 1 || version == 2) { "Unsupported JKS version $version" }
         val certificates = CertificateFactory.getInstance("X.509")
         fun readCertificate(): X509Certificate {
             if (version == 2) input.readUTF() // certificate type, always X.509
-            val encoded = ByteArray(input.readInt()).also(input::readFully)
+            val encoded = input.readBlock("certificate")
             return certificates.generateCertificate(ByteArrayInputStream(encoded)) as X509Certificate
         }
 
         val entries = mutableListOf<Entry>()
-        repeat(input.readInt()) {
+        try {
+            readEntries(input, entries, ::readCertificate)
+        } catch (e: EOFException) {
+            throw IllegalArgumentException("Corrupt JKS keystore: file is truncated", e)
+        } catch (e: UTFDataFormatException) {
+            throw IllegalArgumentException("Corrupt JKS keystore: invalid alias", e)
+        }
+        return entries
+    }
+
+    /** Every record needs at least [MIN_RECORD] bytes, which bounds counts by the data left. */
+    private fun readEntries(input: DataInputStream, entries: MutableList<Entry>, readCertificate: () -> X509Certificate) {
+        repeat(input.readCount("entry")) {
             when (val tag = input.readInt()) {
                 PRIVATE_KEY -> {
                     val alias = input.readUTF()
                     input.readLong() // creation date
-                    val key = ByteArray(input.readInt()).also(input::readFully)
-                    val chain = List(input.readInt()) { readCertificate() }
+                    val key = input.readBlock("private key")
+                    val chain = List(input.readCount("certificate")) { readCertificate() }
                     entries += Entry(alias, key, chain)
                 }
                 TRUSTED_CERT -> {
@@ -66,7 +84,20 @@ object JksReader {
                 else -> throw IllegalArgumentException("Unsupported JKS entry type $tag")
             }
         }
-        return entries
+    }
+
+    private const val MIN_RECORD = 4
+
+    private fun DataInputStream.readCount(what: String): Int {
+        val n = readInt()
+        require(n >= 0 && n.toLong() * MIN_RECORD <= available()) { "Corrupt JKS keystore: invalid $what count $n" }
+        return n
+    }
+
+    private fun DataInputStream.readBlock(what: String): ByteArray {
+        val n = readInt()
+        require(n >= 0 && n <= available()) { "Corrupt JKS keystore: invalid $what length $n" }
+        return ByteArray(n).also(::readFully)
     }
 
     /** Recovers the PKCS#8 private key of [entry], typed after its certificate's public key. */
@@ -77,6 +108,7 @@ object JksReader {
         require(algorithm.oid() == KEY_PROTECTOR_OID) { "Unsupported key protection" }
         val data = info.octetString()
 
+        require(data.size >= 40) { "Corrupt JKS keystore: protected key too short" }
         val password = passwordBytes(keyPassword)
         val salt = data.copyOfRange(0, 20)
         val encrypted = data.copyOfRange(20, data.size - 20)
