@@ -37,6 +37,7 @@ android {
         // public by design; without it, sign-in falls back to pasting a token.
         val githubClientId = (findProperty("githubClientId") as String?)?.takeIf { it.isNotBlank() }
             ?: System.getenv("GH_OAUTH_CLIENT_ID") ?: ""
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GITHUB_CLIENT_ID", "\"$githubClientId\"")
     }
 
@@ -106,6 +107,8 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     // The real org.json, since android.jar only has stubs on the JVM.
     testImplementation(libs.org.json)
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }
 
 // Never produce a release APK that is silently debug-signed or unsigned. Checked when
