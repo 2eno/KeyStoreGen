@@ -3,12 +3,15 @@ package io.github.keystoregen.github
 import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
-import androidx.core.content.edit
 import android.security.keystore.UserNotAuthenticatedException
+import androidx.core.content.edit
 import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import java.util.Base64
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -21,6 +24,9 @@ interface TokenCipher {
 
     /** Deletes the key so the next [encrypt] creates a fresh one. */
     fun resetKey()
+
+    /** True if the existing key lacks the current hardening (keys made by older app versions). */
+    fun isKeyOutdated(): Boolean
 }
 
 /** Where the encrypted token is kept. */
@@ -45,13 +51,20 @@ class TokenStore(private val storage: TokenStorage, private val cipher: TokenCip
 
     fun load(): String? {
         val data = storage.get() ?: return null
-        return try {
+        val token = try {
             String(cipher.decrypt(Base64.getDecoder().decode(data)))
         } catch (e: Exception) {
-            // A locked device is temporary: keep the token. Anything else means it is unreadable.
-            if (!e.isDeviceLocked()) storage.remove()
-            null
+            // Only drop the blob when it can never be read again. Locked device and unknown
+            // (possibly transient) keystore errors keep it, so a later start can still succeed.
+            if (e.isPermanent()) storage.remove()
+            return null
         }
+        // Keys from older app versions lack setUnlockedDeviceRequired: re-encrypt under a new key.
+        if (runCatching { cipher.isKeyOutdated() }.getOrDefault(false)) {
+            cipher.resetKey()
+            save(token)
+        }
+        return token
     }
 
     fun save(token: String) {
@@ -59,10 +72,10 @@ class TokenStore(private val storage: TokenStorage, private val cipher: TokenCip
         val sealed = try {
             cipher.encrypt(plain)
         } catch (e: Exception) {
-            if (e.isDeviceLocked()) return
-            // Broken key: delete it, make a new one and try once more; otherwise drop the token.
+            // Locked device or unknown/transient error: keep whatever is stored, don't save now.
+            if (!e.isPermanent()) return
+            // Permanently broken key: delete it, make a new one and retry once; else drop the token.
             storage.remove()
-            if (e !is InvalidKeyException && e !is java.security.GeneralSecurityException) return
             cipher.resetKey()
             try {
                 cipher.encrypt(plain)
@@ -75,7 +88,22 @@ class TokenStore(private val storage: TokenStorage, private val cipher: TokenCip
 
     fun clear() = storage.remove()
 
-    private fun Exception.isDeviceLocked() = this is UserNotAuthenticatedException
+}
+
+/**
+ * True only for errors that will never go away: key invalidated/unrecoverable, tampered or
+ * malformed data. A locked device (UserNotAuthenticatedException, possibly wrapped as cause of an
+ * InvalidKeyException/KeyStoreException) is temporary and wins over everything else in the chain.
+ */
+internal fun Throwable.isPermanent(): Boolean {
+    val chain = generateSequence(this) { it.cause }.take(8).toList()
+    if (chain.any { it is UserNotAuthenticatedException }) return false
+    return chain.any {
+        it is KeyPermanentlyInvalidatedException || it is UnrecoverableKeyException ||
+            it is AEADBadTagException || it is IllegalArgumentException ||
+            // InvalidKeyException is how the Keystore reports an unusable key
+            it is InvalidKeyException
+    }
 }
 
 private class PrefsTokenStorage(private val prefs: SharedPreferences) : TokenStorage {
@@ -98,27 +126,34 @@ private class KeystoreTokenCipher : TokenCipher {
     }
 
     override fun resetKey() {
-        runCatching { keyStore().deleteEntry(ALIAS) }
+        runCatching { keyStore().run { deleteEntry(ALIAS); deleteEntry(LEGACY_ALIAS) } }
     }
+
+    // KeyInfo can't tell whether an existing key has setUnlockedDeviceRequired, so keys from
+    // older versions live under LEGACY_ALIAS and are replaced by ALIAS keys on the next load().
+    override fun isKeyOutdated() = keyStore().containsAlias(LEGACY_ALIAS)
 
     private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     private fun key(): SecretKey {
-        (keyStore().getKey(ALIAS, null) as SecretKey?)?.let { return it }
+        ((keyStore().getKey(LEGACY_ALIAS, null) ?: keyStore().getKey(ALIAS, null)) as SecretKey?)?.let { return it }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(
-                KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setUnlockedDeviceRequired(true)
-                    .build(),
-            )
+            init(tokenKeySpec())
             generateKey()
         }
     }
 }
 
-private const val ALIAS = "github-token"
+/** Key parameters, separate so an instrumented test can check them. */
+internal fun tokenKeySpec(): KeyGenParameterSpec =
+    KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+        .setUnlockedDeviceRequired(true)
+        .build()
+
+private const val LEGACY_ALIAS = "github-token"
+private const val ALIAS = "github-token-v2"
 private const val TOKEN = "token"
 private const val TRANSFORMATION = "AES/GCM/NoPadding"
 private const val IV_BYTES = 12
