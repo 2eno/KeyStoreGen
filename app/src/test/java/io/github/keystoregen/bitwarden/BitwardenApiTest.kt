@@ -207,4 +207,15 @@ class BitwardenApiTest {
             assertEquals("Username or password is incorrect. Try again.", e.message)
         }
     }
+
+    @Test
+    fun oversizedResponseIsRejectedCleanly() {
+        tokenResponse = { 200 to "x".repeat(2 * 1024 * 1024) }
+        try {
+            login()
+            fail()
+        } catch (e: io.github.keystoregen.ResponseTooLargeException) {
+            assertTrue(e.message!!.contains("larger"))
+        }
+    }
 }

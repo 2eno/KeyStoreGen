@@ -1,5 +1,6 @@
 package io.github.keystoregen.github
 
+import io.github.keystoregen.readBounded
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -142,9 +143,9 @@ object GitHubApi {
         try {
             val status = connection.responseCode
             if (status in 200..299) {
-                return if (status == 204) null else connection.inputStream.bufferedReader().use { it.readText() }
+                return if (status == 204) null else connection.inputStream.use { readBounded(it) }
             }
-            val message = connection.errorStream?.bufferedReader()?.use { it.readText() }
+            val message = connection.errorStream?.use { readBounded(it) }
                 ?.let { runCatching { JSONObject(it).optString("message") }.getOrNull() }
                 .orEmpty()
             throw GitHubException(describe(status, message), status)
@@ -173,7 +174,7 @@ object GitHubApi {
         }
         try {
             val stream = if (connection.responseCode in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val text = stream?.use { readBounded(it) }.orEmpty()
             return runCatching { JSONObject(text) }.getOrElse {
                 throw GitHubException("GitHub error ${connection.responseCode}", connection.responseCode)
             }
