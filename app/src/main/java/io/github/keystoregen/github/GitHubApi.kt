@@ -30,7 +30,9 @@ sealed interface TokenPoll {
 
 /** The few GitHub REST calls the app needs, on plain HttpURLConnection. All calls block. */
 object GitHubApi {
-    private const val API = "https://api.github.com"
+    /** Base URLs; only tests point these at a local server. */
+    @Volatile internal var apiBase = "https://api.github.com"
+    @Volatile internal var oauthBase = "https://github.com"
 
     /** Classic OAuth scopes have nothing narrower that can write Actions secrets. */
     const val SCOPE = "repo"
@@ -38,7 +40,7 @@ object GitHubApi {
     // OAuth device flow (https://docs.github.com/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow)
 
     fun requestDeviceCode(clientId: String): DeviceCode {
-        val json = form("https://github.com/login/device/code", "client_id" to clientId, "scope" to SCOPE)
+        val json = form("$oauthBase/login/device/code", "client_id" to clientId, "scope" to SCOPE)
         if (!json.has("device_code")) throw GitHubException(oauthError(json))
         return DeviceCode(
             deviceCode = json.getString("device_code"),
@@ -51,7 +53,7 @@ object GitHubApi {
 
     fun pollToken(clientId: String, deviceCode: String): TokenPoll {
         val json = form(
-            "https://github.com/login/oauth/access_token",
+            "$oauthBase/login/oauth/access_token",
             "client_id" to clientId,
             "device_code" to deviceCode,
             "grant_type" to "urn:ietf:params:oauth:grant-type:device_code",
@@ -127,7 +129,7 @@ object GitHubApi {
     }
 
     private fun request(method: String, path: String, token: String, body: String? = null): String? {
-        val connection = (URL(API + path).openConnection() as HttpURLConnection).apply {
+        val connection = (URL(apiBase + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 15_000
             readTimeout = 30_000
