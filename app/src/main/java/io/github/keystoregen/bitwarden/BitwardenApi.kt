@@ -4,6 +4,7 @@ import io.github.keystoregen.BitwardenExport
 import io.github.keystoregen.BitwardenExport.Kdf
 import io.github.keystoregen.SecretNames
 import io.github.keystoregen.SigningKeystore
+import io.github.keystoregen.readBounded
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -282,7 +283,7 @@ object BitwardenApi {
         try {
             val status = connection.responseCode
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            return status to (stream?.bufferedReader()?.use { it.readText() }.orEmpty())
+            return status to (stream?.use { readBounded(it) }.orEmpty())
         } finally {
             connection.disconnect()
         }
