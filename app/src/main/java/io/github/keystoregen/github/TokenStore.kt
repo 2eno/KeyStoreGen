@@ -1,58 +1,124 @@
 package io.github.keystoregen.github
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Base64
 import androidx.core.content.edit
+import android.security.keystore.UserNotAuthenticatedException
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** Encrypts and decrypts the token bytes; split out so the error paths can be tested off-device. */
+interface TokenCipher {
+    fun encrypt(plain: ByteArray): ByteArray
+    fun decrypt(data: ByteArray): ByteArray
+
+    /** Deletes the key so the next [encrypt] creates a fresh one. */
+    fun resetKey()
+}
+
+/** Where the encrypted token is kept. */
+interface TokenStorage {
+    fun get(): String?
+    fun put(value: String)
+    fun remove()
+}
+
 /**
  * Keeps the GitHub token across app starts, encrypted with an AES key that lives in the
  * Android Keystore and can't be exported. Backups are off for the whole app.
+ *
+ * If the key is gone or invalid (new screen lock, biometrics changed, restored data), the stored
+ * token is dropped and the user has to sign in again; the app never crashes because of it.
  */
-class TokenStore(context: Context) {
-    private val prefs = context.getSharedPreferences("github", Context.MODE_PRIVATE)
+class TokenStore(private val storage: TokenStorage, private val cipher: TokenCipher) {
+    constructor(context: Context) : this(
+        PrefsTokenStorage(context.getSharedPreferences("github", Context.MODE_PRIVATE)),
+        KeystoreTokenCipher(),
+    )
 
-    fun load(): String? = runCatching {
-        val data = prefs.getString(TOKEN, null) ?: return null
-        val bytes = Base64.decode(data, Base64.NO_WRAP)
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes, 0, IV_BYTES))
-        String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES))
-    }.getOrNull()
-
-    fun save(token: String) {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        val data = cipher.iv + cipher.doFinal(token.toByteArray())
-        prefs.edit { putString(TOKEN, Base64.encodeToString(data, Base64.NO_WRAP)) }
+    fun load(): String? {
+        val data = storage.get() ?: return null
+        return try {
+            String(cipher.decrypt(Base64.getDecoder().decode(data)))
+        } catch (e: Exception) {
+            // A locked device is temporary: keep the token. Anything else means it is unreadable.
+            if (!e.isDeviceLocked()) storage.remove()
+            null
+        }
     }
 
-    fun clear() = prefs.edit { remove(TOKEN) }
+    fun save(token: String) {
+        val plain = token.toByteArray()
+        val sealed = try {
+            cipher.encrypt(plain)
+        } catch (e: Exception) {
+            if (e.isDeviceLocked()) return
+            // Broken key: delete it, make a new one and try once more; otherwise drop the token.
+            storage.remove()
+            if (e !is InvalidKeyException && e !is java.security.GeneralSecurityException) return
+            cipher.resetKey()
+            try {
+                cipher.encrypt(plain)
+            } catch (_: Exception) {
+                return
+            }
+        }
+        storage.put(Base64.getEncoder().encodeToString(sealed))
+    }
+
+    fun clear() = storage.remove()
+
+    private fun Exception.isDeviceLocked() = this is UserNotAuthenticatedException
+}
+
+private class PrefsTokenStorage(private val prefs: SharedPreferences) : TokenStorage {
+    override fun get() = prefs.getString(TOKEN, null)
+    override fun put(value: String) = prefs.edit { putString(TOKEN, value) }
+    override fun remove() = prefs.edit { remove(TOKEN) }
+}
+
+private class KeystoreTokenCipher : TokenCipher {
+    override fun encrypt(plain: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        return cipher.iv + cipher.doFinal(plain)
+    }
+
+    override fun decrypt(data: ByteArray): ByteArray {
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data, 0, IV_BYTES))
+        return cipher.doFinal(data, IV_BYTES, data.size - IV_BYTES)
+    }
+
+    override fun resetKey() {
+        runCatching { keyStore().deleteEntry(ALIAS) }
+    }
+
+    private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     private fun key(): SecretKey {
-        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (keyStore.getKey(ALIAS, null) as SecretKey?)?.let { return it }
+        (keyStore().getKey(ALIAS, null) as SecretKey?)?.let { return it }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
             init(
                 KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setUnlockedDeviceRequired(true)
                     .build(),
             )
             generateKey()
         }
     }
-
-    private companion object {
-        const val ALIAS = "github-token"
-        const val TOKEN = "token"
-        const val TRANSFORMATION = "AES/GCM/NoPadding"
-        const val IV_BYTES = 12
-    }
 }
+
+private const val ALIAS = "github-token"
+private const val TOKEN = "token"
+private const val TRANSFORMATION = "AES/GCM/NoPadding"
+private const val IV_BYTES = 12
