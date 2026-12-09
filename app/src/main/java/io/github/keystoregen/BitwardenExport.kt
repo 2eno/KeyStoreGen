@@ -66,6 +66,18 @@ object BitwardenExport {
 
     /** Bitwarden's KDF settings, the same for accounts and password-protected exports. */
     data class Kdf(val type: Int, val iterations: Int, val memoryMiB: Int? = null, val parallelism: Int? = null) {
+        init {
+            // Settings come from untrusted servers and files: bound them before any work or allocation.
+            val safe = when (type) {
+                PBKDF2 -> iterations in 1..MAX_PBKDF2_ITERATIONS
+                ARGON2ID -> iterations in 1..MAX_ARGON2_ITERATIONS &&
+                    memoryMiB != null && memoryMiB in MIN_ARGON2_MEMORY_MIB..MAX_ARGON2_MEMORY_MIB &&
+                    parallelism != null && parallelism in 1..MAX_ARGON2_PARALLELISM
+                else -> true // an unknown type is rejected by masterKey
+            }
+            require(safe) { "Unsupported or unsafe KDF settings" }
+        }
+
         /**
          * The 32-byte master key. [salt] is the export's salt string, or the account's
          * email (trimmed, lower case); Argon2id takes its SHA-256.
@@ -91,6 +103,11 @@ object BitwardenExport {
         companion object {
             const val PBKDF2 = 0
             const val ARGON2ID = 1
+            const val MAX_PBKDF2_ITERATIONS = 10_000_000
+            const val MAX_ARGON2_ITERATIONS = 100
+            const val MIN_ARGON2_MEMORY_MIB = 8
+            const val MAX_ARGON2_MEMORY_MIB = 1024
+            const val MAX_ARGON2_PARALLELISM = 16
         }
     }
 

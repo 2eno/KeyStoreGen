@@ -64,6 +64,8 @@ class BitwardenApiTest {
         return "2." + b.encodeToString(iv) + "|" + b.encodeToString(ct) + "|" + b.encodeToString(mac)
     }
 
+    private var preloginOverride: String? = null
+
     @Before
     fun start() {
         http = FakeHttpServer()
@@ -78,7 +80,7 @@ class BitwardenApiTest {
         fun <T> checked(block: () -> T): T = try { block() } catch (e: Throwable) { serverFailure = e; throw e }
         http.route("/identity/accounts/prelogin") { ex ->
             checked { assertEquals(email, JSONObject(ex.body).getString("email")) }
-            200 to """{"kdf":${kdf.type},"kdfIterations":${kdf.iterations},"kdfMemory":null,"kdfParallelism":null}"""
+            200 to (preloginOverride ?: """{"kdf":${kdf.type},"kdfIterations":${kdf.iterations},"kdfMemory":null,"kdfParallelism":null}""")
         }
         http.route("/identity/connect/token") { ex ->
             lastHeaders = ex.headers
@@ -216,6 +218,28 @@ class BitwardenApiTest {
             fail()
         } catch (e: io.github.keystoregen.ResponseTooLargeException) {
             assertTrue(e.message!!.contains("larger"))
+        }
+    }
+
+    @Test
+    fun unsafeKdfSettingsFromThePreloginAreRejected() {
+        val bad = listOf(
+            """{"kdf":0,"kdfIterations":0}""",
+            """{"kdf":0,"kdfIterations":-5}""",
+            """{"kdf":0,"kdfIterations":2147483647}""",
+            """{"kdf":1,"kdfIterations":3,"kdfMemory":2147483647,"kdfParallelism":2}""",
+            """{"kdf":1,"kdfIterations":3,"kdfMemory":64,"kdfParallelism":0}""",
+            """{"kdf":1,"kdfIterations":100000,"kdfMemory":64,"kdfParallelism":2}""",
+            """{"kdf":1,"kdfIterations":3,"kdfMemory":64}""",
+        )
+        for (body in bad) {
+            preloginOverride = body
+            try {
+                login()
+                fail("accepted $body")
+            } catch (e: BitwardenException) {
+                assertTrue(e.message!!.contains("Unsupported or unsafe KDF settings"))
+            }
         }
     }
 }
