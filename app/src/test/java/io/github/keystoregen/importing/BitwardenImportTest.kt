@@ -9,6 +9,8 @@ import java.util.Base64
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 class BitwardenImportTest {
@@ -78,5 +80,27 @@ class BitwardenImportTest {
             """"kdfMemory":16,"kdfParallelism":2,"encKeyValidation_DO_NOT_EDIT":"${BitwardenExport.encrypt("check", key)}",""" +
             """"data":"${BitwardenExport.encrypt(plain, key)}"}"""
         assertEquals("Argon item", BitwardenImport.read(export, "pw").single().itemName)
+    }
+
+    @Test
+    fun unsafeKdfSettingsAreRejectedBeforeDerivingAKey() {
+        val cases = listOf(
+            """"kdfType":0,"kdfIterations":0""",
+            """"kdfType":0,"kdfIterations":-1""",
+            """"kdfType":0,"kdfIterations":2147483647""",
+            """"kdfType":1,"kdfIterations":3,"kdfMemory":2147483647,"kdfParallelism":2""",
+            """"kdfType":1,"kdfIterations":3,"kdfMemory":64,"kdfParallelism":0""",
+            """"kdfType":1,"kdfIterations":3,"kdfMemory":0,"kdfParallelism":2""",
+        )
+        for (kdf in cases) {
+            val json = """{"encrypted":true,"passwordProtected":true,"salt":"c2FsdA==",$kdf,""" +
+                """"encKeyValidation_DO_NOT_EDIT":"x","data":"x"}"""
+            try {
+                BitwardenImport.read(json, "pw")
+                fail("accepted $kdf")
+            } catch (e: IllegalArgumentException) {
+                assertTrue(e.message!!.contains("Unsupported or unsafe KDF settings"))
+            }
+        }
     }
 }

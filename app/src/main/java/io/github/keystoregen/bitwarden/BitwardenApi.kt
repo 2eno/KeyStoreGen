@@ -241,12 +241,16 @@ object BitwardenApi {
 
     private fun JSONObject.kdf(): Kdf? {
         val type = int("kdf", "Kdf") ?: return null
-        return Kdf(
-            type,
-            int("kdfIterations", "KdfIterations") ?: return null,
-            int("kdfMemory", "KdfMemory"),
-            int("kdfParallelism", "KdfParallelism"),
-        )
+        return try {
+            Kdf(
+                type,
+                int("kdfIterations", "KdfIterations") ?: return null,
+                int("kdfMemory", "KdfMemory"),
+                int("kdfParallelism", "KdfParallelism"),
+            )
+        } catch (e: IllegalArgumentException) {
+            throw BitwardenException(e.message ?: "Unsupported or unsafe KDF settings")
+        }
     }
 
     private fun formBody(fields: List<Pair<String, String>>) =
