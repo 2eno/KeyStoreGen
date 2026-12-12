@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,7 +41,9 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.net.toUri
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.keystoregen.CLIPBOARD_CLEAR_DELAY_MS
 import io.github.keystoregen.MainViewModel
+import io.github.keystoregen.shouldClearClipboard
 import io.github.keystoregen.bitwarden.BitwardenViewModel
 import io.github.keystoregen.github.GitHubViewModel
 import io.github.keystoregen.importing.ImportViewModel
@@ -118,7 +122,7 @@ fun App(
     val actions = Actions(
         copy = { label, value, sensitive ->
             context.copyToClipboard(label, value, sensitive)
-            message("$label copied")
+            message(if (sensitive) "$label copied, clipboard clears in 60 s" else "$label copied")
         },
         saveKeystore = { vm.keystore?.let { keystoreSaver.launch("${it.alias}.jks") } },
         saveSigningProperties = { propertiesSaver.launch("signing.properties") },
@@ -237,14 +241,30 @@ private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
     return out.toByteArray()
 }
 
-/** Sensitive clips are hidden from the clipboard preview on Android 13+. */
+private val clipboardHandler = Handler(Looper.getMainLooper())
+private const val CLEAR_TOKEN = "clipboard-clear"
+
+/**
+ * Sensitive clips are hidden from the clipboard preview on Android 13+ and cleared after
+ * [CLIPBOARD_CLEAR_DELAY_MS] if they still hold our value. A newer sensitive copy replaces the pending clear.
+ */
 private fun Context.copyToClipboard(label: String, value: String, sensitive: Boolean) {
     val clip = ClipData.newPlainText(label, value)
+    val clipboard = getSystemService(ClipboardManager::class.java)
+    clipboardHandler.removeCallbacksAndMessages(CLEAR_TOKEN)
     if (sensitive) {
         clip.description.extras = PersistableBundle().apply {
             // ClipDescription.EXTRA_IS_SENSITIVE, a constant only from API 33 on.
             putBoolean("android.content.extra.IS_SENSITIVE", true)
         }
     }
-    getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+    clipboard.setPrimaryClip(clip)
+    if (sensitive) {
+        clipboardHandler.postAtTime({
+            val current = runCatching {
+                clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+            }.getOrNull()
+            if (shouldClearClipboard(value, current)) clipboard.clearPrimaryClip()
+        }, CLEAR_TOKEN, android.os.SystemClock.uptimeMillis() + CLIPBOARD_CLEAR_DELAY_MS)
+    }
 }
