@@ -110,6 +110,7 @@ class ImportViewModel : ViewModel() {
             // Argon2id and 600,000 rounds of PBKDF2 both take a moment.
             val found = withContext(Dispatchers.Default) { BitwardenImport.read(json, password) }
             needsFilePassword = false
+            filePassword = ""
             items = found
             if (found.size == 1) selectItem(found.single())
         }
@@ -167,7 +168,10 @@ class ImportViewModel : ViewModel() {
         val key = if (separateKeyPassword) keyPassword else store
         work {
             val keystore = withContext(Dispatchers.Default) { KeystoreLoader.open(content, store, alias, key) }
-            onDone(keystore, detectedPrefix)
+            val prefix = detectedPrefix
+            // The caller owns the keystore now; don't keep a second copy of it and its passwords here.
+            reset()
+            onDone(keystore, prefix)
         }
     }
 

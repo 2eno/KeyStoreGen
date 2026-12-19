@@ -8,6 +8,7 @@ lifecycle = "2.9.4"
 biometric = "1.1.0"
 fragment = "1.8.9"
 junit = "4.13.2"
+coroutines = "1.9.0"
 bouncycastle = "1.84"
 orgJson = "20240303"
 
@@ -26,6 +27,7 @@ androidx-compose-ui-tooling-preview = { module = "androidx.compose.ui:ui-tooling
 androidx-compose-ui-tooling = { module = "androidx.compose.ui:ui-tooling" }
 bouncycastle = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
 org-json = { module = "org.json:json", version.ref = "orgJson" }
+kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 junit = { module = "junit:junit", version.ref = "junit" }
 
 [plugins]

@@ -11,14 +11,21 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** Where the GitHub token lives between app starts. */
+interface TokenStorage {
+    fun load(): String?
+    fun save(token: String)
+    fun clear()
+}
+
 /**
  * Keeps the GitHub token across app starts, encrypted with an AES key that lives in the
  * Android Keystore and can't be exported. Backups are off for the whole app.
  */
-class TokenStore(context: Context) {
+class TokenStore(context: Context) : TokenStorage {
     private val prefs = context.getSharedPreferences("github", Context.MODE_PRIVATE)
 
-    fun load(): String? = runCatching {
+    override fun load(): String? = runCatching {
         val data = prefs.getString(TOKEN, null) ?: return null
         val bytes = Base64.decode(data, Base64.NO_WRAP)
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -26,14 +33,14 @@ class TokenStore(context: Context) {
         String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES))
     }.getOrNull()
 
-    fun save(token: String) {
+    override fun save(token: String) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val data = cipher.iv + cipher.doFinal(token.toByteArray())
         prefs.edit { putString(TOKEN, Base64.encodeToString(data, Base64.NO_WRAP)) }
     }
 
-    fun clear() = prefs.edit { remove(TOKEN) }
+    override fun clear() = prefs.edit { remove(TOKEN) }
 
     private fun key(): SecretKey {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
