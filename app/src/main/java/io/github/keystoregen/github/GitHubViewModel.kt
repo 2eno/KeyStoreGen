@@ -23,9 +23,10 @@ sealed interface Upload {
     data class Failed(val message: String) : Upload
 }
 
-class GitHubViewModel(app: Application) : AndroidViewModel(app) {
-    private val store = TokenStore(app)
-
+class GitHubViewModel @JvmOverloads constructor(
+    app: Application,
+    private val store: TokenStorage = TokenStore(app),
+) : AndroidViewModel(app) {
     /** Device flow needs the client ID of an OAuth app; without one, only tokens work. */
     val clientId: String = BuildConfig.GITHUB_CLIENT_ID
     val deviceFlowAvailable get() = clientId.isNotBlank()
