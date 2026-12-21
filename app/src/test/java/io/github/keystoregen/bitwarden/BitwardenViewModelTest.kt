@@ -1,0 +1,304 @@
+package io.github.keystoregen.bitwarden
+
+import android.app.Application
+import io.github.keystoregen.BitwardenExport
+import io.github.keystoregen.KeyType
+import io.github.keystoregen.KeystoreGenerator
+import io.github.keystoregen.SecretNames
+import io.github.keystoregen.Subject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.nio.charset.StandardCharsets
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import java.security.SecureRandom
+import java.util.Base64
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class BitwardenViewModelTest {
+
+    private class TestApplication : Application()
+
+    private lateinit var http: FakeHttpServer
+    private val password = "correct horse battery staple"
+    private val email = "user@example.com"
+    private val userKey = ByteArray(64).also(SecureRandom()::nextBytes)
+    private val kdfIterations = 5_000
+
+    private fun stretchedKey() =
+        BitwardenExport.stretch(BitwardenExport.Kdf(BitwardenExport.Kdf.PBKDF2, kdfIterations).masterKey(password, email))
+
+    private fun encryptUserKey() =
+        encryptWithStretched(userKey, stretchedKey())
+
+    private fun encryptWithStretched(raw: ByteArray, key: BitwardenExport.Key): String {
+        val iv = ByteArray(16).also(SecureRandom()::nextBytes)
+        val ct = Cipher.getInstance("AES/CBC/PKCS5Padding").run {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(key.enc, "AES"), IvParameterSpec(iv))
+            doFinal(raw)
+        }
+        val mac = Mac.getInstance("HmacSHA256").run {
+            init(SecretKeySpec(key.mac, "HmacSHA256"))
+            doFinal(iv + ct)
+        }
+        val b = Base64.getEncoder()
+        return "2.${b.encodeToString(iv)}|${b.encodeToString(ct)}|${b.encodeToString(mac)}"
+    }
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        http = FakeHttpServer()
+        http.filter = { ex ->
+            if (ex.header("Bitwarden-Client-Version").isNullOrEmpty() ||
+                ex.header("Bitwarden-Client-Name").isNullOrEmpty()
+            ) {
+                400 to """{"message":"No client version header found","validationErrors":null,"object":"error"}"""
+            } else {
+                null
+            }
+        }
+        val kdfType = BitwardenExport.Kdf.PBKDF2
+        http.route("/accounts/prelogin") { ex ->
+            assertEquals("""{"email":"${email.lowercase()}"}""", ex.body)
+            200 to """{"kdf":$kdfType,"kdfIterations":$kdfIterations}"""
+        }
+        http.route("/connect/token") { ex ->
+            val parts = ex.body.split('&').map { it.split('=', limit = 2) }
+            val form = parts.associate { it[0] to it[1] }
+            if (form["twoFactorToken"] != null || form["newDeviceOtp"] != null) {
+                200 to okToken()
+            } else {
+                val hash = form["password"]!!
+                val expectedHash = BitwardenExport.masterPasswordHash(
+                    BitwardenExport.Kdf(kdfType, kdfIterations).masterKey(password, email),
+                    password,
+                )
+                if (hash == expectedHash) {
+                    200 to okToken()
+                } else {
+                    400 to """{"error":"invalid_grant","error_description":"invalid_username_or_password"}"""
+                }
+            }
+        }
+        http.route("/two-factor/send-email-login") { 200 to "{}" }
+        http.route("/ciphers") { ex ->
+            201 to """{"id":"cipher-1"}"""
+        }
+        http.start()
+    }
+
+    private fun okToken(): String {
+        val enc = encryptUserKey()
+        return """{"access_token":"tok-1","token_type":"Bearer","Key":"$enc","Kdf":$kdfIterations,"KdfIterations":$kdfIterations}"""
+    }
+
+    private fun model(region: Region = Region.SELF_HOSTED, selfHostedUrl: String = ""): BitwardenViewModel {
+        val vm = BitwardenViewModel(TestApplication())
+        vm.region = region
+        if (region == Region.SELF_HOSTED) {
+            vm.selfHostedUrl = if (selfHostedUrl.isEmpty()) "http://127.0.0.1:${http.port}" else selfHostedUrl
+        }
+        return vm
+    }
+
+    /** Helper to read a private property via reflection. */
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> getProp(vm: Any, name: String): T {
+        val cls = vm.javaClass
+        val field = try { cls.getDeclaredField(name) } catch (_: NoSuchFieldException) {
+            // try enclosing class for inner-test helper
+            vm.javaClass.enclosingClass?.getDeclaredField(name)
+                ?: throw IllegalArgumentException("Field $name not found on ${vm.javaClass}", NoSuchElementException())
+        }
+        field.isAccessible = true
+        return field.get(vm) as T
+    }
+
+    /** Helper to write a private property via reflection. */
+    private fun setProp(vm: Any, name: String, value: Any?) {
+        val field = vm.javaClass.getDeclaredField(name)
+        field.isAccessible = true
+        field.set(vm, value)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+        http.stop()
+    }
+
+    private fun waitFor(what: String, condition: () -> Boolean) {
+        val end = System.currentTimeMillis() + 15_000
+        while (!condition() && System.currentTimeMillis() < end) Thread.sleep(5)
+        assertTrue("timed out: $what", condition())
+    }
+
+    // ─── Sign-in ────────────────────────────────────────────────────────────
+
+    @Test
+    fun signInSuccessCleansUpAndStoresSession() {
+        val vm = model().also {
+            it.email = email
+            it.masterPassword = password
+            it.signIn()
+        }
+        waitFor("session") { getProp<BitwardenSession?>(it, "session") != null }
+        val session = getProp<BitwardenSession?>(vm, "session")!!
+        assertEquals(email.lowercase(), session.email)
+        assertEquals("", vm.masterPassword)
+        assertEquals("", vm.code)
+        assertNull(getProp<LoginChallenge?>(vm, "challenge"))
+        assertEquals(email.lowercase(), vm.email)
+    }
+
+    @Test
+    fun signInWrongPasswordFailsCleanly() {
+        val vm = model().also {
+            it.email = email
+            it.masterPassword = "wrong password"
+            it.signIn()
+        }
+        waitFor("busy") { !vm.busy }
+        assertNotNull(getProp<String?>(vm, "error"))
+        assertNull(getProp<BitwardenSession?>(vm, "session"))
+        assertEquals("", vm.masterPassword)
+    }
+
+    // ─── 2FA ────────────────────────────────────────────────────────────────
+
+    @Test
+    fun signIn2FAThenEmailCodeThenSuccess() {
+        http.route("/connect/token") { ex ->
+            val parts = ex.body.split('&').map { it.split('=', limit = 2) }
+            val form = parts.associate { it[0] to it[1] }
+            if (form["twoFactorToken"] != null) {
+                200 to okToken()
+            } else {
+                400 to """{"error":"invalid_grant","error_description":"Two factor required.","TwoFactorProviders":["0","1"],"TwoFactorProviders2":{"0":null,"1":{"Email":"u***@example.com"}}}"""
+            }
+        }
+
+        val vm = model()
+        vm.email = email
+        vm.masterPassword = password
+        vm.signIn()
+        waitFor("challenge") { getProp<LoginChallenge?>(vm, "challenge") != null }
+        assertTrue(getProp<LoginChallenge?>(vm, "challenge") is LoginChallenge.TwoFactor)
+
+        // Request the email code
+        vm.sendEmailCode()
+        waitFor("info") { getProp<String?>(vm, "info") != null }
+        assertEquals("Code sent to user@example.com", getProp<String?>(vm, "info"))
+
+        // Submit the code
+        vm.code = "123456"
+        vm.twoFactorProvider = 1
+        vm.signIn()
+        waitFor("session") { getProp<BitwardenSession?>(vm, "session") != null }
+    }
+
+    @Test
+    fun cancelSignInResetsState() {
+        val vm = model()
+        setProp(vm, "challenge", LoginChallenge.TwoFactor(listOf(1), "u***@x.com"))
+        vm.code = "123456"
+        setProp(vm, "info", "some info")
+        setProp(vm, "error", "some error")
+
+        vm.cancelSignIn()
+
+        assertNull(getProp<LoginChallenge?>(vm, "challenge"))
+        assertEquals("", vm.code)
+        assertNull(getProp<String?>(vm, "info"))
+        assertNull(getProp<String?>(vm, "error"))
+    }
+
+    // ─── Sign-out ───────────────────────────────────────────────────────────
+
+    @Test
+    fun signOutClearsSessionAndSecrets() {
+        val vm = model()
+        vm.email = email
+        vm.masterPassword = password
+        vm.signIn()
+        waitFor("session") { getProp<BitwardenSession?>(vm, "session") != null }
+
+        vm.signOut()
+
+        assertNull(getProp<BitwardenSession?>(vm, "session"))
+        assertEquals("", vm.masterPassword)
+        assertEquals(email, vm.email) // non-secret data preserved
+    }
+
+    // ─── Save keystore ──────────────────────────────────────────────────────
+
+    @Test
+    fun saveKeystoreSuccessUpdatesState() {
+        val vm = model()
+        val session = BitwardenSession(
+            BitwardenServer.US, email, "tok-1",
+            BitwardenExport.Key(userKey.copyOfRange(0, 32), userKey.copyOfRange(32, 64)),
+        )
+        setProp(vm, "session", session)
+
+        val keystore = KeystoreGenerator.generate("release", "storepass", Subject("App"), 25, KeyType.RSA_4096)
+        vm.saveKeystore(keystore, "Test keystore", SecretNames("WEAR_"))
+
+        waitFor("saved") { getProp<VaultSave>(vm, "save") is VaultSave.Saved }
+        val saved = getProp<VaultSave>(vm, "save") as VaultSave.Saved
+        assertEquals("Test keystore", saved.itemName)
+    }
+
+    @Test
+    fun saveKeystoreFailureSetsFailedState() {
+        val vm = model()
+        http.route("/ciphers") { 500 to """{"message":"boom"}""" }
+        val session = BitwardenSession(
+            BitwardenServer.US, email, "tok-1",
+            BitwardenExport.Key(userKey.copyOfRange(0, 32), userKey.copyOfRange(32, 64)),
+        )
+        setProp(vm, "session", session)
+
+        val keystore = KeystoreGenerator.generate("release", "storepass", Subject("App"), 25, KeyType.RSA_4096)
+        vm.saveKeystore(keystore, "Test", SecretNames())
+
+        waitFor("failed") { getProp<VaultSave>(vm, "save") is VaultSave.Failed }
+        assertTrue(getProp<VaultSave>(vm, "save") is VaultSave.Failed)
+    }
+
+    @Test
+    fun resetSaveReturnsToIdle() {
+        val vm = model()
+        setProp(vm, "save", VaultSave.Saved("item"))
+        vm.resetSave()
+        assertEquals(VaultSave.Idle, getProp<VaultSave>(vm, "save"))
+    }
+
+    // ─── Security: no secrets in failure messages ───────────────────────────
+
+    @Test
+    fun signInErrorNeverLeaksPassword() {
+        val vm = model()
+        val secret = "hunter2-SECRET-PASSWORD"
+        vm.email = email
+        vm.masterPassword = secret
+        vm.signIn()
+        waitFor("done") { !vm.busy }
+        val msg = (getProp<String?>(vm, "error") ?: getProp<String?>(vm, "info")) ?: ""
+        assertFalse("error/info must not contain password: $msg", msg.contains(secret))
+    }
+}
