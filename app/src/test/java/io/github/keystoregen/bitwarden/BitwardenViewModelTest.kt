@@ -1,6 +1,8 @@
 package io.github.keystoregen.bitwarden
 
 import android.app.Application
+import android.content.Context
+import android.content.SharedPreferences
 import io.github.keystoregen.BitwardenExport
 import io.github.keystoregen.KeyType
 import io.github.keystoregen.KeystoreGenerator
@@ -26,11 +28,66 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.Collections
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BitwardenViewModelTest {
 
-    private class TestApplication : Application()
+    // ── Fake Android infrastructure ────────────────────────────────────────
+
+    /** Minimal SharedPreferences backed by a ConcurrentHashMap. */
+    private class FakeSharedPreferences : SharedPreferences {
+        private val map = ConcurrentHashMap<String, Any>()
+        override fun getAll() = Collections.unmodifiableMap(map) as Map<String, Any>
+        override fun getString(key: String?, defValue: String?) = map[key] as? String ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?) =
+            map[key] as? MutableSet<String> ?: defValues
+        override fun getInt(key: String?, defValue: Int) = map[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long) = map[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float) = map[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean) = map[key] as? Boolean ?: defValue
+        override fun contains(key: String?) = map.contains(key)
+        override fun edit() = FakeEditor()
+        override fun registerOnSharedPreferenceChangeListener(l: OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(l: OnSharedPreferenceChangeListener?) = Unit
+
+        class FakeEditor : Editor {
+            private val updates = mutableMapOf<String, Any?>()
+            private var removed = false
+            override fun putString(key: String?, value: String?) = apply { updates[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { updates[key] = values }
+            override fun putInt(key: String?, value: Int) = apply { updates[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { updates[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { updates[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { updates[key] = value }
+            override fun remove(key: String?) = apply { updates[key] = null }
+            override fun clear() = apply { removed = true }
+            override fun commit() = true
+            override fun apply() {
+                // Simulate applying into the real map
+                @Suppress("UNCHECKED_CAST")
+                realMap!!.putAll(updates.filterValues { it != null } as Map<String, Any>)
+                if (removed) realMap!!.clear()
+                updates.clear()
+                removed = false
+            }
+        }
+
+        companion object {
+            // Shared backing map so multiple FakeSharedPreferences instances agree
+            @JvmStatic val realMap: ConcurrentHashMap<String, Any>
+                get() = _realMap
+            private val _realMap = ConcurrentHashMap<String, Any>()
+            fun clear() = _realMap.clear()
+        }
+    }
+
+    /** Application stub that returns a FakeSharedPreferences. */
+    private class TestApplication : Application() {
+        override fun getSharedPreferences(name: String, mode: Int) = FakeSharedPreferences()
+    }
+
+    // ── Test fixtures ──────────────────────────────────────────────────────
 
     private lateinit var http: FakeHttpServer
     private val password = "correct horse battery staple"
@@ -62,6 +119,7 @@ class BitwardenViewModelTest {
     fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         http = FakeHttpServer()
+        FakeSharedPreferences.clear()
         http.filter = { ex ->
             if (ex.header("Bitwarden-Client-Version").isNullOrEmpty() ||
                 ex.header("Bitwarden-Client-Name").isNullOrEmpty()
@@ -120,7 +178,6 @@ class BitwardenViewModelTest {
     private fun <T> getProp(vm: Any, name: String): T {
         val cls = vm.javaClass
         val field = try { cls.getDeclaredField(name) } catch (_: NoSuchFieldException) {
-            // try enclosing class for inner-test helper
             vm.javaClass.enclosingClass?.getDeclaredField(name)
                 ?: throw IllegalArgumentException("Field $name not found on ${vm.javaClass}", NoSuchElementException())
         }
@@ -156,7 +213,7 @@ class BitwardenViewModelTest {
             it.masterPassword = password
             it.signIn()
         }
-        waitFor("session") { getProp<BitwardenSession?>(it, "session") != null }
+        waitFor("session") { getProp<BitwardenSession?>(vm, "session") != null }
         val session = getProp<BitwardenSession?>(vm, "session")!!
         assertEquals(email.lowercase(), session.email)
         assertEquals("", vm.masterPassword)
@@ -281,6 +338,23 @@ class BitwardenViewModelTest {
     }
 
     @Test
+    fun saveKeystoreUnauthorizedClearsSession() {
+        val vm = model()
+        http.route("/ciphers") { 401 to """{"message":"Unauthorized"}""" }
+        val session = BitwardenSession(
+            BitwardenServer.US, email, "tok-1",
+            BitwardenExport.Key(userKey.copyOfRange(0, 32), userKey.copyOfRange(32, 64)),
+        )
+        setProp(vm, "session", session)
+
+        val keystore = KeystoreGenerator.generate("release", "storepass", Subject("App"), 25, KeyType.RSA_4096)
+        vm.saveKeystore(keystore, "Test", SecretNames())
+
+        waitFor("no-session") { getProp<BitwardenSession?>(vm, "session") == null }
+        assertTrue(getProp<VaultSave>(vm, "save") is VaultSave.Failed)
+    }
+
+    @Test
     fun resetSaveReturnsToIdle() {
         val vm = model()
         setProp(vm, "save", VaultSave.Saved("item"))
@@ -300,5 +374,25 @@ class BitwardenViewModelTest {
         waitFor("done") { !vm.busy }
         val msg = (getProp<String?>(vm, "error") ?: getProp<String?>(vm, "info")) ?: ""
         assertFalse("error/info must not contain password: $msg", msg.contains(secret))
+    }
+
+    @Test
+    fun saveKeystoreFailureNeverLeaksKeystoreData() {
+        val vm = model()
+        val secretStorePassword = "s3cur3-st0r3-p@ss"
+        http.route("/ciphers") { 403 to """{"message":"Forbidden"}""" }
+        val session = BitwardenSession(
+            BitwardenServer.US, email, "tok-1",
+            BitwardenExport.Key(userKey.copyOfRange(0, 32), userKey.copyOfRange(32, 64)),
+        )
+        setProp(vm, "session", session)
+
+        val keystore = KeystoreGenerator.generate("release", secretStorePassword, Subject("App"), 25, KeyType.RSA_4096)
+        vm.saveKeystore(keystore, "Test", SecretNames())
+
+        waitFor("failed") { getProp<VaultSave>(vm, "save") is VaultSave.Failed }
+        val failed = getProp<VaultSave>(vm, "save") as VaultSave.Failed
+        val msg = failed.message
+        assertFalse("failure message must not contain store password: $msg", msg.contains(secretStorePassword))
     }
 }
