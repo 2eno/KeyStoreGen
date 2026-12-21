@@ -3,6 +3,8 @@ package io.github.keystoregen.bitwarden
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.SharedPreferences.OnSharedPreferenceChangeListener
+import android.content.SharedPreferences.Editor
 import io.github.keystoregen.BitwardenExport
 import io.github.keystoregen.KeyType
 import io.github.keystoregen.KeystoreGenerator
@@ -22,13 +24,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import java.security.SecureRandom
-import java.util.Base64
-import java.util.Collections
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BitwardenViewModelTest {
@@ -38,43 +41,40 @@ class BitwardenViewModelTest {
     /** Minimal SharedPreferences backed by a ConcurrentHashMap. */
     private class FakeSharedPreferences : SharedPreferences {
         private val map = ConcurrentHashMap<String, Any>()
-        override fun getAll() = Collections.unmodifiableMap(map) as Map<String, Any>
-        override fun getString(key: String?, defValue: String?) = map[key] as? String ?: defValue
-        override fun getStringSet(key: String?, defValues: MutableSet<String>?) =
+        override fun getAll(): Map<String, Any?> = Collections.unmodifiableMap(map)
+        override fun getString(key: String?, defValue: String?): String? = map[key] as? String ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
             map[key] as? MutableSet<String> ?: defValues
-        override fun getInt(key: String?, defValue: Int) = map[key] as? Int ?: defValue
-        override fun getLong(key: String?, defValue: Long) = map[key] as? Long ?: defValue
-        override fun getFloat(key: String?, defValue: Float) = map[key] as? Float ?: defValue
-        override fun getBoolean(key: String?, defValue: Boolean) = map[key] as? Boolean ?: defValue
-        override fun contains(key: String?) = map.contains(key)
-        override fun edit() = FakeEditor()
-        override fun registerOnSharedPreferenceChangeListener(l: OnSharedPreferenceChangeListener?) = Unit
-        override fun unregisterOnSharedPreferenceChangeListener(l: OnSharedPreferenceChangeListener?) = Unit
+        override fun getInt(key: String?, defValue: Int): Int = map[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = map[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = map[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = map[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = map.contains(key)
+        override fun registerOnSharedPreferenceChangeListener(l: OnSharedPreferenceChangeListener?): Unit = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(l: OnSharedPreferenceChangeListener?): Unit = Unit
+        override fun edit(): Editor = FakeEditor()
 
-        class FakeEditor : Editor {
-            private val updates = mutableMapOf<String, Any?>()
-            private var removed = false
-            override fun putString(key: String?, value: String?) = apply { updates[key] = value }
-            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { updates[key] = values }
-            override fun putInt(key: String?, value: Int) = apply { updates[key] = value }
-            override fun putLong(key: String?, value: Long) = apply { updates[key] = value }
-            override fun putFloat(key: String?, value: Float) = apply { updates[key] = value }
-            override fun putBoolean(key: String?, value: Boolean) = apply { updates[key] = value }
-            override fun remove(key: String?) = apply { updates[key] = null }
-            override fun clear() = apply { removed = true }
-            override fun commit() = true
+        inner class FakeEditor : Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            private var cleared = false
+            override fun putString(key: String?, value: String?): Editor { if (key != null) pending[key] = value; return this }
+            override fun putStringSet(key: String?, values: MutableSet<String>?): Editor { if (key != null) pending[key] = values; return this }
+            override fun putInt(key: String?, value: Int): Editor { if (key != null) pending[key] = value; return this }
+            override fun putLong(key: String?, value: Long): Editor { if (key != null) pending[key] = value; return this }
+            override fun putFloat(key: String?, value: Float): Editor { if (key != null) pending[key] = value; return this }
+            override fun putBoolean(key: String?, value: Boolean): Editor { if (key != null) pending[key] = value; return this }
+            override fun remove(key: String?): Editor { if (key != null) pending.remove(key); return this }
+            override fun clear(): Editor { cleared = true; return this }
+            override fun commit(): Boolean { apply(); return true }
             override fun apply() {
-                // Simulate applying into the real map
-                @Suppress("UNCHECKED_CAST")
-                realMap!!.putAll(updates.filterValues { it != null } as Map<String, Any>)
-                if (removed) realMap!!.clear()
-                updates.clear()
-                removed = false
+                if (cleared) map.clear()
+                pending.filterValues { it != null }.forEach { (k, v) -> map[k] = v!! }
+                pending.clear()
+                cleared = false
             }
         }
 
         companion object {
-            // Shared backing map so multiple FakeSharedPreferences instances agree
             @JvmStatic val realMap: ConcurrentHashMap<String, Any>
                 get() = _realMap
             private val _realMap = ConcurrentHashMap<String, Any>()
@@ -173,23 +173,54 @@ class BitwardenViewModelTest {
         return vm
     }
 
-    /** Helper to read a private property via reflection. */
+    /** Helper to read a property via reflection, handling Kotlin delegates. */
     @Suppress("UNCHECKED_CAST")
     private fun <T> getProp(vm: Any, name: String): T {
         val cls = vm.javaClass
-        val field = try { cls.getDeclaredField(name) } catch (_: NoSuchFieldException) {
-            vm.javaClass.enclosingClass?.getDeclaredField(name)
-                ?: throw IllegalArgumentException("Field $name not found on ${vm.javaClass}", NoSuchElementException())
+        // Try direct field first
+        val directField = runCatching { cls.getDeclaredField(name) }.getOrNull()
+        if (directField != null) {
+            directField.isAccessible = true
+            return directField.get(vm) as T
         }
-        field.isAccessible = true
-        return field.get(vm) as T
+        // Try delegate backing field (e.g. session -> session\$delegate)
+        val delegateField = runCatching { cls.getDeclaredField("${name}\$delegate") }.getOrNull()
+        if (delegateField != null) {
+            delegateField.isAccessible = true
+            val delegate = delegateField.get(vm)
+            val valueProp = delegate.javaClass.getDeclaredField("value")
+            valueProp.isAccessible = true
+            return valueProp.get(delegate) as T
+        }
+        // Try public getter (e.g. getSession)
+        val getter = runCatching { cls.getMethod(name) }.getOrNull()
+        if (getter != null) {
+            return getter.invoke(vm) as T
+        }
+        throw IllegalArgumentException("Property $name not found on ${vm.javaClass}")
     }
 
-    /** Helper to write a private property via reflection. */
+    /** Helper to write a property via reflection, handling Kotlin delegates. */
     private fun setProp(vm: Any, name: String, value: Any?) {
-        val field = vm.javaClass.getDeclaredField(name)
-        field.isAccessible = true
-        field.set(vm, value)
+        val cls = vm.javaClass
+        // Try delegate backing field first (most common: by mutableStateOf())
+        val delegateField = runCatching { cls.getDeclaredField("${name}\$delegate") }.getOrNull()
+        if (delegateField != null) {
+            delegateField.isAccessible = true
+            val delegate = delegateField.get(vm)
+            val valueProp = delegate.javaClass.getDeclaredField("value")
+            valueProp.isAccessible = true
+            valueProp.set(delegate, value)
+            return
+        }
+        // Try direct field
+        val directField = runCatching { cls.getDeclaredField(name) }.getOrNull()
+        if (directField != null) {
+            directField.isAccessible = true
+            directField.set(vm, value)
+            return
+        }
+        throw IllegalArgumentException("Cannot set property $name on ${vm.javaClass}")
     }
 
     @After

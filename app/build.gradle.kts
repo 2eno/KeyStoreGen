@@ -94,6 +94,7 @@ dependencies {
     implementation(libs.bouncycastle)
 
     testImplementation(libs.junit)
+    testImplementation(libs.mockito.core)
     testImplementation(libs.kotlinx.coroutines.test)
     // The real org.json, since android.jar only has stubs on the JVM.
     testImplementation(libs.org.json)

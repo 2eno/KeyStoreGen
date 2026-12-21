@@ -1,6 +1,8 @@
 package io.github.keystoregen.bitwarden
 
 import android.app.Application
+import android.content.Context
+import android.content.SharedPreferences
 import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,8 +30,10 @@ sealed interface VaultSave {
  * Bitwarden sign-in and saving. The unlocked session lives in memory only and is gone
  * with the app; only the server, email and this device's id are remembered.
  */
-class BitwardenViewModel(app: Application) : AndroidViewModel(app) {
-    private val prefs = app.getSharedPreferences("bitwarden", 0)
+class BitwardenViewModel(
+    app: Application,
+    private val prefs: SharedPreferences = app.getSharedPreferences("bitwarden", Context.MODE_PRIVATE),
+) : AndroidViewModel(app) {
 
     /** Stable per install, so Bitwarden doesn't treat every login as a new device. */
     private val deviceId: String = prefs.getString("device_id", null)
