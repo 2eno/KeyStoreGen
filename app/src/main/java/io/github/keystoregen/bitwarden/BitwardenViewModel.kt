@@ -28,7 +28,12 @@ sealed interface VaultSave {
  * Bitwarden sign-in and saving. The unlocked session lives in memory only and is gone
  * with the app; only the server, email and this device's id are remembered.
  */
-class BitwardenViewModel(app: Application) : AndroidViewModel(app) {
+class BitwardenViewModel internal constructor(
+    app: Application,
+    private val serverFor: (Region, String) -> BitwardenServer,
+) : AndroidViewModel(app) {
+    constructor(app: Application) : this(app, ::defaultServerFor)
+
     private val prefs = app.getSharedPreferences("bitwarden", 0)
 
     /** Stable per install, so Bitwarden doesn't treat every login as a new device. */
@@ -45,32 +50,28 @@ class BitwardenViewModel(app: Application) : AndroidViewModel(app) {
     var clientSecret by mutableStateOf("")
 
     var challenge by mutableStateOf<LoginChallenge?>(null)
-        private set
+        internal set
     var twoFactorProvider by mutableStateOf(0)
     var code by mutableStateOf("")
 
     var session by mutableStateOf<BitwardenSession?>(null)
-        private set
+        internal set
     var busy by mutableStateOf(false)
-        private set
+        internal set
     var error by mutableStateOf<String?>(null)
-        private set
+        internal set
     var info by mutableStateOf<String?>(null)
-        private set
+        internal set
 
     var save by mutableStateOf<VaultSave>(VaultSave.Idle)
-        private set
+        internal set
 
     val canSignIn get() = !busy && email.contains('@') && masterPassword.isNotEmpty() &&
         (!useApiKey || (clientId.isNotBlank() && clientSecret.isNotBlank())) &&
         (region != Region.SELF_HOSTED || selfHostedUrl.isNotBlank()) &&
         (challenge == null || code.isNotBlank())
 
-    private fun server(): BitwardenServer = when (region) {
-        Region.US -> BitwardenServer.US
-        Region.EU -> BitwardenServer.EU
-        Region.SELF_HOSTED -> BitwardenServer.selfHosted(selfHostedUrl)
-    }
+    private fun server(): BitwardenServer = serverFor(region, selfHostedUrl)
 
     fun signIn() {
         val credentials = Credentials(
@@ -133,6 +134,11 @@ class BitwardenViewModel(app: Application) : AndroidViewModel(app) {
         session = null
         save = VaultSave.Idle
         masterPassword = ""
+        clientSecret = ""
+        code = ""
+        challenge = null
+        error = null
+        info = null
     }
 
     fun saveKeystore(keystore: SigningKeystore, itemName: String, names: SecretNames) {
@@ -172,4 +178,10 @@ class BitwardenViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
+}
+
+private fun defaultServerFor(region: Region, selfHostedUrl: String): BitwardenServer = when (region) {
+    Region.US -> BitwardenServer.US
+    Region.EU -> BitwardenServer.EU
+    Region.SELF_HOSTED -> BitwardenServer.selfHosted(selfHostedUrl)
 }
