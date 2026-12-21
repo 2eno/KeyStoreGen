@@ -49,28 +49,31 @@ class BitwardenViewModel(
     var clientSecret by mutableStateOf("")
 
     var challenge by mutableStateOf<LoginChallenge?>(null)
-        private set
+        internal set
     var twoFactorProvider by mutableStateOf(0)
     var code by mutableStateOf("")
 
     var session by mutableStateOf<BitwardenSession?>(null)
-        private set
+        internal set
     var busy by mutableStateOf(false)
-        private set
+        internal set
     var error by mutableStateOf<String?>(null)
-        private set
+        internal set
     var info by mutableStateOf<String?>(null)
-        private set
+        internal set
 
     var save by mutableStateOf<VaultSave>(VaultSave.Idle)
-        private set
+        internal set
 
     val canSignIn get() = !busy && email.contains('@') && masterPassword.isNotEmpty() &&
         (!useApiKey || (clientId.isNotBlank() && clientSecret.isNotBlank())) &&
         (region != Region.SELF_HOSTED || selfHostedUrl.isNotBlank()) &&
         (challenge == null || code.isNotBlank())
 
-    private fun server(): BitwardenServer = when (region) {
+    /** Lets tests point the app at a local http server; selfHosted() insists on https. */
+    internal var serverOverride: BitwardenServer? = null
+
+    private fun server(): BitwardenServer = serverOverride ?: when (region) {
         Region.US -> BitwardenServer.US
         Region.EU -> BitwardenServer.EU
         Region.SELF_HOSTED -> BitwardenServer.selfHosted(selfHostedUrl)

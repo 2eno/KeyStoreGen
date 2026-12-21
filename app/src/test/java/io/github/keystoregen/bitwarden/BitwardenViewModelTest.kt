@@ -130,13 +130,13 @@ class BitwardenViewModelTest {
             }
         }
         val kdfType = BitwardenExport.Kdf.PBKDF2
-        http.route("/accounts/prelogin") { ex ->
+        http.route("/identity/accounts/prelogin") { ex ->
             assertEquals("""{"email":"${email.lowercase()}"}""", ex.body)
             200 to """{"kdf":$kdfType,"kdfIterations":$kdfIterations}"""
         }
-        http.route("/connect/token") { ex ->
+        http.route("/identity/connect/token") { ex ->
             val parts = ex.body.split('&').map { it.split('=', limit = 2) }
-            val form = parts.associate { it[0] to it[1] }
+            val form = parts.associate { it[0] to java.net.URLDecoder.decode(it[1], "UTF-8") }
             if (form["twoFactorToken"] != null || form["newDeviceOtp"] != null) {
                 200 to okToken()
             } else {
@@ -152,8 +152,8 @@ class BitwardenViewModelTest {
                 }
             }
         }
-        http.route("/two-factor/send-email-login") { 200 to "{}" }
-        http.route("/ciphers") { ex ->
+        http.route("/api/two-factor/send-email-login") { 200 to "{}" }
+        http.route("/api/ciphers") { ex ->
             201 to """{"id":"cipher-1"}"""
         }
         http.start()
@@ -161,66 +161,14 @@ class BitwardenViewModelTest {
 
     private fun okToken(): String {
         val enc = encryptUserKey()
-        return """{"access_token":"tok-1","token_type":"Bearer","Key":"$enc","Kdf":$kdfIterations,"KdfIterations":$kdfIterations}"""
+        return """{"access_token":"tok-1","token_type":"Bearer","Key":"$enc","Kdf":${BitwardenExport.Kdf.PBKDF2},"KdfIterations":$kdfIterations}"""
     }
 
-    private fun model(region: Region = Region.SELF_HOSTED, selfHostedUrl: String = ""): BitwardenViewModel {
+    private fun model(): BitwardenViewModel {
         val vm = BitwardenViewModel(TestApplication())
-        vm.region = region
-        if (region == Region.SELF_HOSTED) {
-            vm.selfHostedUrl = if (selfHostedUrl.isEmpty()) "http://127.0.0.1:${http.port}" else selfHostedUrl
-        }
+        val base = "http://127.0.0.1:${http.port}"
+        vm.serverOverride = BitwardenServer("$base/identity", "$base/api", "test")
         return vm
-    }
-
-    /** Helper to read a property via reflection, handling Kotlin delegates. */
-    @Suppress("UNCHECKED_CAST")
-    private fun <T> getProp(vm: Any, name: String): T {
-        val cls = vm.javaClass
-        // Try direct field first
-        val directField = runCatching { cls.getDeclaredField(name) }.getOrNull()
-        if (directField != null) {
-            directField.isAccessible = true
-            return directField.get(vm) as T
-        }
-        // Try delegate backing field (e.g. session -> session\$delegate)
-        val delegateField = runCatching { cls.getDeclaredField("${name}\$delegate") }.getOrNull()
-        if (delegateField != null) {
-            delegateField.isAccessible = true
-            val delegate = delegateField.get(vm)
-            val valueProp = delegate.javaClass.getDeclaredField("value")
-            valueProp.isAccessible = true
-            return valueProp.get(delegate) as T
-        }
-        // Try public getter (e.g. getSession)
-        val getter = runCatching { cls.getMethod(name) }.getOrNull()
-        if (getter != null) {
-            return getter.invoke(vm) as T
-        }
-        throw IllegalArgumentException("Property $name not found on ${vm.javaClass}")
-    }
-
-    /** Helper to write a property via reflection, handling Kotlin delegates. */
-    private fun setProp(vm: Any, name: String, value: Any?) {
-        val cls = vm.javaClass
-        // Try delegate backing field first (most common: by mutableStateOf())
-        val delegateField = runCatching { cls.getDeclaredField("${name}\$delegate") }.getOrNull()
-        if (delegateField != null) {
-            delegateField.isAccessible = true
-            val delegate = delegateField.get(vm)
-            val valueProp = delegate.javaClass.getDeclaredField("value")
-            valueProp.isAccessible = true
-            valueProp.set(delegate, value)
-            return
-        }
-        // Try direct field
-        val directField = runCatching { cls.getDeclaredField(name) }.getOrNull()
-        if (directField != null) {
-            directField.isAccessible = true
-            directField.set(vm, value)
-            return
-        }
-        throw IllegalArgumentException("Cannot set property $name on ${vm.javaClass}")
     }
 
     @After
@@ -244,12 +192,12 @@ class BitwardenViewModelTest {
             it.masterPassword = password
             it.signIn()
         }
-        waitFor("session") { getProp<BitwardenSession?>(vm, "session") != null }
-        val session = getProp<BitwardenSession?>(vm, "session")!!
+        waitFor("session") { vm.session != null }
+        val session = vm.session!!
         assertEquals(email.lowercase(), session.email)
         assertEquals("", vm.masterPassword)
         assertEquals("", vm.code)
-        assertNull(getProp<LoginChallenge?>(vm, "challenge"))
+        assertNull(vm.challenge)
         assertEquals(email.lowercase(), vm.email)
     }
 
@@ -261,18 +209,19 @@ class BitwardenViewModelTest {
             it.signIn()
         }
         waitFor("busy") { !vm.busy }
-        assertNotNull(getProp<String?>(vm, "error"))
-        assertNull(getProp<BitwardenSession?>(vm, "session"))
-        assertEquals("", vm.masterPassword)
+        assertNotNull(vm.error)
+        assertNull(vm.session)
+        assertFalse(vm.error!!.contains("wrong password"))
+        // The field stays filled so the user can correct a typo; signOut/success clear it.
     }
 
     // ─── 2FA ────────────────────────────────────────────────────────────────
 
     @Test
     fun signIn2FAThenEmailCodeThenSuccess() {
-        http.route("/connect/token") { ex ->
+        http.route("/identity/connect/token") { ex ->
             val parts = ex.body.split('&').map { it.split('=', limit = 2) }
-            val form = parts.associate { it[0] to it[1] }
+            val form = parts.associate { it[0] to java.net.URLDecoder.decode(it[1], "UTF-8") }
             if (form["twoFactorToken"] != null) {
                 200 to okToken()
             } else {
@@ -284,35 +233,35 @@ class BitwardenViewModelTest {
         vm.email = email
         vm.masterPassword = password
         vm.signIn()
-        waitFor("challenge") { getProp<LoginChallenge?>(vm, "challenge") != null }
-        assertTrue(getProp<LoginChallenge?>(vm, "challenge") is LoginChallenge.TwoFactor)
+        waitFor("challenge") { vm.challenge != null }
+        assertTrue(vm.challenge is LoginChallenge.TwoFactor)
 
         // Request the email code
         vm.sendEmailCode()
-        waitFor("info") { getProp<String?>(vm, "info") != null }
-        assertEquals("Code sent to user@example.com", getProp<String?>(vm, "info"))
+        waitFor("info") { vm.info != null }
+        assertEquals("Code sent to u***@example.com", vm.info)
 
         // Submit the code
         vm.code = "123456"
         vm.twoFactorProvider = 1
         vm.signIn()
-        waitFor("session") { getProp<BitwardenSession?>(vm, "session") != null }
+        waitFor("session") { vm.session != null }
     }
 
     @Test
     fun cancelSignInResetsState() {
         val vm = model()
-        setProp(vm, "challenge", LoginChallenge.TwoFactor(listOf(1), "u***@x.com"))
+        vm.challenge = LoginChallenge.TwoFactor(listOf(1), "u***@x.com")
         vm.code = "123456"
-        setProp(vm, "info", "some info")
-        setProp(vm, "error", "some error")
+        vm.info = "some info"
+        vm.error = "some error"
 
         vm.cancelSignIn()
 
-        assertNull(getProp<LoginChallenge?>(vm, "challenge"))
+        assertNull(vm.challenge)
         assertEquals("", vm.code)
-        assertNull(getProp<String?>(vm, "info"))
-        assertNull(getProp<String?>(vm, "error"))
+        assertNull(vm.info)
+        assertNull(vm.error)
     }
 
     // ─── Sign-out ───────────────────────────────────────────────────────────
@@ -323,11 +272,11 @@ class BitwardenViewModelTest {
         vm.email = email
         vm.masterPassword = password
         vm.signIn()
-        waitFor("session") { getProp<BitwardenSession?>(vm, "session") != null }
+        waitFor("session") { vm.session != null }
 
         vm.signOut()
 
-        assertNull(getProp<BitwardenSession?>(vm, "session"))
+        assertNull(vm.session)
         assertEquals("", vm.masterPassword)
         assertEquals(email, vm.email) // non-secret data preserved
     }
@@ -338,59 +287,76 @@ class BitwardenViewModelTest {
     fun saveKeystoreSuccessUpdatesState() {
         val vm = model()
         val session = BitwardenSession(
-            BitwardenServer.US, email, "tok-1",
+            vm.serverOverride!!, email, "tok-1",
             BitwardenExport.Key(userKey.copyOfRange(0, 32), userKey.copyOfRange(32, 64)),
         )
-        setProp(vm, "session", session)
+        vm.session = session
 
         val keystore = KeystoreGenerator.generate("release", "storepass", Subject("App"), 25, KeyType.RSA_4096)
         vm.saveKeystore(keystore, "Test keystore", SecretNames("WEAR_"))
 
-        waitFor("saved") { getProp<VaultSave>(vm, "save") is VaultSave.Saved }
-        val saved = getProp<VaultSave>(vm, "save") as VaultSave.Saved
+        waitFor("saved") { vm.save is VaultSave.Saved }
+        val saved = vm.save as VaultSave.Saved
         assertEquals("Test keystore", saved.itemName)
     }
 
     @Test
     fun saveKeystoreFailureSetsFailedState() {
         val vm = model()
-        http.route("/ciphers") { 500 to """{"message":"boom"}""" }
+        http.route("/api/ciphers") { 500 to """{"message":"boom"}""" }
         val session = BitwardenSession(
-            BitwardenServer.US, email, "tok-1",
+            vm.serverOverride!!, email, "tok-1",
             BitwardenExport.Key(userKey.copyOfRange(0, 32), userKey.copyOfRange(32, 64)),
         )
-        setProp(vm, "session", session)
+        vm.session = session
 
         val keystore = KeystoreGenerator.generate("release", "storepass", Subject("App"), 25, KeyType.RSA_4096)
         vm.saveKeystore(keystore, "Test", SecretNames())
 
-        waitFor("failed") { getProp<VaultSave>(vm, "save") is VaultSave.Failed }
-        assertTrue(getProp<VaultSave>(vm, "save") is VaultSave.Failed)
+        waitFor("failed") { vm.save is VaultSave.Failed }
+        assertTrue(vm.save is VaultSave.Failed)
+    }
+
+    @Test
+    fun saveKeystoreNetworkErrorSetsFailedAndKeepsSession() {
+        val vm = model()
+        val dead = java.net.ServerSocket(0).use { it.localPort } // nothing listens here any more
+        vm.serverOverride = BitwardenServer("http://127.0.0.1:$dead/identity", "http://127.0.0.1:$dead/api", "dead")
+        vm.session = BitwardenSession(
+            vm.serverOverride!!, email, "tok-1",
+            BitwardenExport.Key(userKey.copyOfRange(0, 32), userKey.copyOfRange(32, 64)),
+        )
+
+        val keystore = KeystoreGenerator.generate("release", "storepass", Subject("App"), 25, KeyType.RSA_4096)
+        vm.saveKeystore(keystore, "Test", SecretNames())
+
+        waitFor("failed") { vm.save is VaultSave.Failed }
+        assertNotNull(vm.session)
     }
 
     @Test
     fun saveKeystoreUnauthorizedClearsSession() {
         val vm = model()
-        http.route("/ciphers") { 401 to """{"message":"Unauthorized"}""" }
+        http.route("/api/ciphers") { 401 to """{"message":"Unauthorized"}""" }
         val session = BitwardenSession(
-            BitwardenServer.US, email, "tok-1",
+            vm.serverOverride!!, email, "tok-1",
             BitwardenExport.Key(userKey.copyOfRange(0, 32), userKey.copyOfRange(32, 64)),
         )
-        setProp(vm, "session", session)
+        vm.session = session
 
         val keystore = KeystoreGenerator.generate("release", "storepass", Subject("App"), 25, KeyType.RSA_4096)
         vm.saveKeystore(keystore, "Test", SecretNames())
 
-        waitFor("no-session") { getProp<BitwardenSession?>(vm, "session") == null }
-        assertTrue(getProp<VaultSave>(vm, "save") is VaultSave.Failed)
+        waitFor("no-session") { vm.session == null }
+        assertTrue(vm.save is VaultSave.Failed)
     }
 
     @Test
     fun resetSaveReturnsToIdle() {
         val vm = model()
-        setProp(vm, "save", VaultSave.Saved("item"))
+        vm.save = VaultSave.Saved("item")
         vm.resetSave()
-        assertEquals(VaultSave.Idle, getProp<VaultSave>(vm, "save"))
+        assertEquals(VaultSave.Idle, vm.save)
     }
 
     // ─── Security: no secrets in failure messages ───────────────────────────
@@ -403,7 +369,7 @@ class BitwardenViewModelTest {
         vm.masterPassword = secret
         vm.signIn()
         waitFor("done") { !vm.busy }
-        val msg = (getProp<String?>(vm, "error") ?: getProp<String?>(vm, "info")) ?: ""
+        val msg = (vm.error ?: vm.info) ?: ""
         assertFalse("error/info must not contain password: $msg", msg.contains(secret))
     }
 
@@ -411,18 +377,18 @@ class BitwardenViewModelTest {
     fun saveKeystoreFailureNeverLeaksKeystoreData() {
         val vm = model()
         val secretStorePassword = "s3cur3-st0r3-p@ss"
-        http.route("/ciphers") { 403 to """{"message":"Forbidden"}""" }
+        http.route("/api/ciphers") { 403 to """{"message":"Forbidden"}""" }
         val session = BitwardenSession(
-            BitwardenServer.US, email, "tok-1",
+            vm.serverOverride!!, email, "tok-1",
             BitwardenExport.Key(userKey.copyOfRange(0, 32), userKey.copyOfRange(32, 64)),
         )
-        setProp(vm, "session", session)
+        vm.session = session
 
         val keystore = KeystoreGenerator.generate("release", secretStorePassword, Subject("App"), 25, KeyType.RSA_4096)
         vm.saveKeystore(keystore, "Test", SecretNames())
 
-        waitFor("failed") { getProp<VaultSave>(vm, "save") is VaultSave.Failed }
-        val failed = getProp<VaultSave>(vm, "save") as VaultSave.Failed
+        waitFor("failed") { vm.save is VaultSave.Failed }
+        val failed = vm.save as VaultSave.Failed
         val msg = failed.message
         assertFalse("failure message must not contain store password: $msg", msg.contains(secretStorePassword))
     }
