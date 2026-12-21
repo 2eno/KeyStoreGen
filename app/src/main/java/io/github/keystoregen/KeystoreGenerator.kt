@@ -81,8 +81,17 @@ object KeystoreGenerator {
     private val random = SecureRandom()
 
     /** Without look-alike characters (0/O, 1/l/I), so it can be typed off a screen. */
-    fun randomPassword(length: Int = 32): String =
-        String(CharArray(length) { PASSWORD_ALPHABET[random.nextInt(PASSWORD_ALPHABET.length)] })
+    fun randomPassword(length: Int = 32): String {
+        val chars = CharArray(length) { PASSWORD_ALPHABET[random.nextInt(PASSWORD_ALPHABET.length)] }
+        try {
+            // Limitation: the returned String is immutable and cannot be wiped. The password
+            // travels as a String through the UI, SigningKeystore and the export code, so only
+            // this intermediate buffer can be zeroed (best effort; the GC may have copied it).
+            return String(chars)
+        } finally {
+            chars.fill('\u0000')
+        }
+    }
 
     /**
      * The equivalent of `keytool -genkeypair -storetype PKCS12`: a new key pair and a
@@ -138,12 +147,18 @@ object KeystoreGenerator {
             as X509Certificate
         certificate.verify(keyPair.public)
 
+        // The password arrives and is returned as a String (see SigningKeystore), which cannot
+        // be wiped; only this temporary CharArray copy is zeroed once the keystore is written.
         val chars = password.toCharArray()
-        val keyStore = KeyStore.getInstance("PKCS12").apply {
-            load(null, null)
-            setKeyEntry(alias, keyPair.private, chars, arrayOf(certificate))
+        val bytes = try {
+            val keyStore = KeyStore.getInstance("PKCS12").apply {
+                load(null, null)
+                setKeyEntry(alias, keyPair.private, chars, arrayOf(certificate))
+            }
+            ByteArrayOutputStream().also { keyStore.store(it, chars) }.toByteArray()
+        } finally {
+            chars.fill('\u0000')
         }
-        val bytes = ByteArrayOutputStream().also { keyStore.store(it, chars) }.toByteArray()
         return SigningKeystore(bytes, alias, password, password, certificate)
     }
 
