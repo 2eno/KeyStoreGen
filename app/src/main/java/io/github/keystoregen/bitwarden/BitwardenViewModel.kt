@@ -1,8 +1,6 @@
 package io.github.keystoregen.bitwarden
 
 import android.app.Application
-import android.content.Context
-import android.content.SharedPreferences
 import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,10 +28,13 @@ sealed interface VaultSave {
  * Bitwarden sign-in and saving. The unlocked session lives in memory only and is gone
  * with the app; only the server, email and this device's id are remembered.
  */
-class BitwardenViewModel(
+class BitwardenViewModel internal constructor(
     app: Application,
-    private val prefs: SharedPreferences = app.getSharedPreferences("bitwarden", Context.MODE_PRIVATE),
+    private val serverFor: (Region, String) -> BitwardenServer,
 ) : AndroidViewModel(app) {
+    constructor(app: Application) : this(app, ::defaultServerFor)
+
+    private val prefs = app.getSharedPreferences("bitwarden", 0)
 
     /** Stable per install, so Bitwarden doesn't treat every login as a new device. */
     private val deviceId: String = prefs.getString("device_id", null)
@@ -70,14 +71,7 @@ class BitwardenViewModel(
         (region != Region.SELF_HOSTED || selfHostedUrl.isNotBlank()) &&
         (challenge == null || code.isNotBlank())
 
-    /** Lets tests point the app at a local http server; selfHosted() insists on https. */
-    internal var serverOverride: BitwardenServer? = null
-
-    private fun server(): BitwardenServer = serverOverride ?: when (region) {
-        Region.US -> BitwardenServer.US
-        Region.EU -> BitwardenServer.EU
-        Region.SELF_HOSTED -> BitwardenServer.selfHosted(selfHostedUrl)
-    }
+    private fun server(): BitwardenServer = serverFor(region, selfHostedUrl)
 
     fun signIn() {
         val credentials = Credentials(
@@ -140,6 +134,11 @@ class BitwardenViewModel(
         session = null
         save = VaultSave.Idle
         masterPassword = ""
+        clientSecret = ""
+        code = ""
+        challenge = null
+        error = null
+        info = null
     }
 
     fun saveKeystore(keystore: SigningKeystore, itemName: String, names: SecretNames) {
@@ -179,4 +178,10 @@ class BitwardenViewModel(
     }
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
+}
+
+private fun defaultServerFor(region: Region, selfHostedUrl: String): BitwardenServer = when (region) {
+    Region.US -> BitwardenServer.US
+    Region.EU -> BitwardenServer.EU
+    Region.SELF_HOSTED -> BitwardenServer.selfHosted(selfHostedUrl)
 }
