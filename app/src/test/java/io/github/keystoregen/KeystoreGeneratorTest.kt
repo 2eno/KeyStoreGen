@@ -59,4 +59,25 @@ class KeystoreGeneratorTest {
         assertEquals(32, password.length)
         assertTrue(password.none { it in "0O1lI" })
     }
+
+    @Test
+    fun randomPasswordHasExpectedLengthAndAlphabet() {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+        for (length in listOf(1, 16, 32, 64)) {
+            val password = KeystoreGenerator.randomPassword(length)
+            assertEquals(length, password.length)
+            assertTrue(password.all { it in alphabet })
+        }
+        assertTrue(KeystoreGenerator.randomPassword() != KeystoreGenerator.randomPassword())
+    }
+
+    @Test
+    fun passwordStaysIntactAfterWipingTemporaryBuffer() {
+        val password = KeystoreGenerator.randomPassword()
+        val generated = KeystoreGenerator.generate("a", password, Subject("X"), 1, KeyType.EC_P256)
+        assertEquals(password, generated.password)
+        assertEquals(32, generated.password.length)
+        // The keystore must open with the original password, not a zeroed buffer.
+        assertTrue(load(generated).getKey("a", password.toCharArray()) is PrivateKey)
+    }
 }
