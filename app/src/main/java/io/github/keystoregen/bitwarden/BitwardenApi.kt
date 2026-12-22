@@ -76,8 +76,6 @@ object BitwardenApi {
     const val CLIENT_NAME = "mobile"
     const val CLIENT_VERSION = "2025.10.0"
     private const val CIPHER_SECURE_NOTE = 2
-    private const val FIELD_TEXT = 0
-    private const val FIELD_HIDDEN = 1
 
     fun kdf(server: BitwardenServer, email: String): Kdf {
         val json = JSONObject(
@@ -171,14 +169,7 @@ object BitwardenApi {
             throw BitwardenException("This keystore is too big for a Bitwarden note (${keystore.bytes.size} bytes). Save the file instead.")
         }
         val fields = JSONArray()
-        listOf(
-            Triple(names.password, keystore.password, FIELD_HIDDEN),
-            Triple(names.alias, keystore.alias, FIELD_TEXT),
-            Triple(names.aliasPassword, keystore.keyPassword, FIELD_HIDDEN),
-            Triple("SHA-256 fingerprint", keystore.sha256, FIELD_TEXT),
-            Triple("SHA-1 fingerprint", keystore.sha1, FIELD_TEXT),
-            Triple("Valid until", keystore.certificate.notAfter.toInstant().toString(), FIELD_TEXT),
-        ).forEach { (name, value, type) ->
+        BitwardenExport.itemFields(keystore, names).forEach { (name, value, type) ->
             fields.put(JSONObject().put("type", type).put("name", enc(name)).put("value", enc(value)))
         }
         val cipher = JSONObject()

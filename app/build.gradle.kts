@@ -38,6 +38,12 @@ android {
         buildConfigField("String", "GITHUB_CLIENT_ID", "\"$githubClientId\"")
     }
 
+    lint {
+        abortOnError = true
+        warningsAsErrors = false
+        baseline = file("lint-baseline.xml")
+    }
+
     signingConfigs {
         if (releaseKeystore != null) {
             create("release") {
