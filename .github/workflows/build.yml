@@ -43,10 +43,11 @@ jobs:
             echo "stable=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Refuse an unsigned stable release
-        if: steps.version.outputs.stable == 'true' && env.HAS_KEY != 'true'
+      # Everything except pull requests is published or kept, so it must be signed.
+      - name: Refuse an unsigned build
+        if: github.event_name != 'pull_request' && env.HAS_KEY != 'true'
         run: |
-          echo "::error::Stable releases must be signed. Add the KEYSTORE, KEYSTORE_PASSWORD, KEYSTORE_ALIAS and KEYSTORE_ALIAS_PASSWORD secrets (see README)."
+          echo "::error::Release builds (tags, main, manual runs) must be signed, including prereleases. Add the KEYSTORE, KEYSTORE_PASSWORD, KEYSTORE_ALIAS and KEYSTORE_ALIAS_PASSWORD secrets (see README)."
           exit 1
 
       - name: Decode keystore
@@ -64,10 +65,34 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEYSTORE_ALIAS: ${{ secrets.KEYSTORE_ALIAS }}
           KEYSTORE_ALIAS_PASSWORD: ${{ secrets.KEYSTORE_ALIAS_PASSWORD }}
+          # Debug signing is only tolerated for pull requests (never published; the real
+          # keystore is never decoded for them). Everything else fails without the keystore.
+          ALLOW_DEBUG_SIGNING: ${{ github.event_name == 'pull_request' }}
         run: >
           ./gradlew lintDebug testDebugUnitTest assembleRelease
+          -PallowDebugSigning=$ALLOW_DEBUG_SIGNING
           -PversionName=${{ steps.version.outputs.name }}
           -PversionCode=${{ steps.version.outputs.code }}
+
+      - name: Verify the APK is not debug-signed
+        if: github.event_name != 'pull_request'
+        env:
+          # Optional: SHA-256 of the expected release certificate (a variable, not a secret).
+          EXPECTED_CERT_SHA256: ${{ vars.RELEASE_CERT_SHA256 }}
+        run: |
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n1)
+          apk=app/build/outputs/apk/release/app-release.apk
+          certs=$("$APKSIGNER" verify --print-certs "$apk")
+          sha=$(echo "$certs" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          dn=$(echo "$certs" | sed -n 's/^Signer #1 certificate DN: //p')
+          echo "Release cert DN: $dn"
+          echo "Release cert SHA-256: $sha"
+          if [ -z "$sha" ]; then echo "::error::Could not read the APK signing certificate."; exit 1; fi
+          # The Android debug certificate always has the subject CN=Android Debug.
+          if echo "$dn" | grep -qi 'CN=Android Debug'; then echo "::error::The release APK is signed with the debug key."; exit 1; fi
+          if [ -n "$EXPECTED_CERT_SHA256" ] && [ "$sha" != "$(echo "$EXPECTED_CERT_SHA256" | tr -d ': ' | tr 'A-F' 'a-f')" ]; then
+            echo "::error::The release APK certificate does not match RELEASE_CERT_SHA256."; exit 1
+          fi
 
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk "KeyStoreGen-${{ steps.version.outputs.name }}.apk"
@@ -80,11 +105,7 @@ jobs:
       - name: Release notes
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
-          if [ "$HAS_KEY" != "true" ]; then
-            echo "⚠️ Signed with a throwaway debug key: later releases signed with the real key can't install over this one without uninstalling it first." > notes.md
-          else
-            echo "Signed release." > notes.md
-          fi
+          echo "Signed release." > notes.md
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')

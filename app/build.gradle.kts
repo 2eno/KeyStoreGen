@@ -8,12 +8,14 @@ plugins {
 
 // Release signing: signing.properties in the repo root (local builds) or
 // environment variables of the same names (CI). KEYSTORE_FILE is resolved
-// relative to this app/ folder. Without either, release builds fall back to
-// the throwaway debug key.
+// relative to this app/ folder. Without either, a release build fails, unless
+// -PallowDebugSigning=true opts in to the throwaway debug key (local builds only).
 val signingProps = Properties().apply {
     val file = rootProject.file("signing.properties")
     if (file.exists()) file.inputStream().use(::load)
 }
+
+val allowDebugSigning = (findProperty("allowDebugSigning") as String?).toBoolean()
 
 fun signingValue(name: String): String? =
     (signingProps.getProperty(name) ?: System.getenv(name))?.takeIf { it.isNotBlank() }
@@ -60,7 +62,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
+                ?: if (allowDebugSigning) signingConfigs.getByName("debug") else null
         }
     }
 
@@ -103,4 +106,17 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     // The real org.json, since android.jar only has stubs on the JVM.
     testImplementation(libs.org.json)
+}
+
+// Never produce a release APK that is silently debug-signed or unsigned. Checked when
+// the task graph is built, so debug builds and unit tests are unaffected.
+gradle.taskGraph.whenReady {
+    val buildsRelease = allTasks.any { it.project == project && it.name in setOf("packageRelease", "assembleRelease", "bundleRelease") }
+    if (buildsRelease && releaseKeystore == null && !allowDebugSigning) {
+        throw GradleException(
+            "No release keystore configured: set KEYSTORE_FILE, KEYSTORE_PASSWORD, KEYSTORE_ALIAS and " +
+                "KEYSTORE_ALIAS_PASSWORD (env or signing.properties). For a local build with the " +
+                "throwaway debug key, pass -PallowDebugSigning=true."
+        )
+    }
 }
