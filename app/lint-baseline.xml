@@ -134,39 +134,6 @@
     </issue>
 
     <issue
-        id="NewerVersionAvailable"
-        message="A newer version of org.jetbrains.kotlinx:kotlinx-coroutines-test than 1.9.0 is available: 1.11.0"
-        errorLine1="coroutines = &quot;1.9.0&quot;"
-        errorLine2="             ~~~~~~~">
-        <location
-            file="$HOME/agentops-work/KeyStoreGen/issue-32/gradle/libs.versions.toml"
-            line="11"
-            column="14"/>
-    </issue>
-
-    <issue
-        id="NewerVersionAvailable"
-        message="A newer version of org.bouncycastle:bcprov-jdk18on than 1.84 is available: 1.87"
-        errorLine1="bouncycastle = &quot;1.84&quot;"
-        errorLine2="               ~~~~~~">
-        <location
-            file="$HOME/agentops-work/KeyStoreGen/issue-32/gradle/libs.versions.toml"
-            line="12"
-            column="16"/>
-    </issue>
-
-    <issue
-        id="NewerVersionAvailable"
-        message="A newer version of org.json:json than 20240303 is available: 20261213"
-        errorLine1="orgJson = &quot;20240303&quot;"
-        errorLine2="          ~~~~~~~~~~">
-        <location
-            file="$HOME/agentops-work/KeyStoreGen/issue-32/gradle/libs.versions.toml"
-            line="13"
-            column="11"/>
-    </issue>
-
-    <issue
         id="DataExtractionRules"
         message="The attribute `android:allowBackup` is deprecated from Android 12 and higher and may be removed in future versions. Consider adding the attribute `android:dataExtractionRules` specifying an `@xml` resource which configures cloud backups and device transfers on Android 12 and higher."
         errorLine1="        android:allowBackup=&quot;false&quot;"

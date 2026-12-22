@@ -8,9 +8,9 @@ lifecycle = "2.9.4"
 biometric = "1.1.0"
 fragment = "1.8.9"
 junit = "4.13.2"
-coroutines = "1.9.0"
-bouncycastle = "1.84"
-orgJson = "20240303"
+coroutines = "1.11.0"
+bouncycastle = "1.87"
+orgJson = "20261213"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
