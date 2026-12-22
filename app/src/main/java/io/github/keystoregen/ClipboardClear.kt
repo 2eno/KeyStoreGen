@@ -12,3 +12,21 @@ const val CLIPBOARD_CLEAR_DELAY_MS = 60_000L
  * clipboard is cleared: leaving the secret there is the worse outcome.
  */
 fun shouldClearClipboard(copied: String, current: String?): Boolean = current == null || current == copied
+
+/** SHA-256 of [value] as hex. Only this is persisted for a pending clear, never the secret itself. */
+fun clipboardFingerprint(value: String): String =
+    java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
+        .joinToString("") { "%02x".format(it) }
+
+/** A clipboard clear that must survive process death: what we copied (fingerprint) and when to clear it. */
+data class PendingClipboardClear(val fingerprint: String, val dueAtMs: Long)
+
+fun pendingClipboardClear(value: String, nowMs: Long, delayMs: Long = CLIPBOARD_CLEAR_DELAY_MS) =
+    PendingClipboardClear(clipboardFingerprint(value), nowMs + delayMs)
+
+/** True once the pending clear is due, so a missed alarm (reboot, killed process) is caught up on app start. */
+fun PendingClipboardClear.isDue(nowMs: Long): Boolean = nowMs >= dueAtMs
+
+/** Fingerprint variant of [shouldClearClipboard], for when only the hash survived process death. */
+fun PendingClipboardClear.shouldClear(current: String?): Boolean =
+    current == null || clipboardFingerprint(current) == fingerprint
