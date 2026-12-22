@@ -112,6 +112,12 @@ class MainViewModel : ViewModel() {
         filePasswordConfirm = ""
     }
 
+    private fun clearTypedSecrets() {
+        password = ""
+        filePassword = ""
+        filePasswordConfirm = ""
+    }
+
     fun bitwardenItemName(keystore: SigningKeystore): String {
         val app = repositoryPath?.substringAfter('/') ?: commonName.trim().ifEmpty { null }
         return if (app != null) "$app signing key (${keystore.alias})" else "Signing key (${keystore.alias})"
@@ -131,6 +137,8 @@ class MainViewModel : ViewModel() {
                 }
             }
             exporting = false
+            // The export is encrypted and handed over; the typed secrets are no longer needed.
+            if (result.isSuccess) clearTypedSecrets()
             onDone(result)
         }
     }
