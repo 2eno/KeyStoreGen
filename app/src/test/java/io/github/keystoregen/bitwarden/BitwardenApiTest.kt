@@ -249,7 +249,7 @@ class BitwardenApiTest {
         val seen = mutableListOf<String>()
         http.route("/api/ciphers") { ex -> seen += ex.path; 302 to "/other" }
         http.route("/other") { ex -> seen += ex.path; 200 to """{"id":"x"}""" }
-        val keystore = KeystoreGenerator.generate("release", "store-pass", Subject("App"), 25, KeyType.RSA_4096)
+        val keystore = KeystoreGenerator.generate("release", "store-pass-123", Subject("App"), 25, KeyType.RSA_4096)
         try {
             BitwardenApi.saveKeystore(session, keystore, "App signing key", SecretNames("WEAR_"))
             fail()
