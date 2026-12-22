@@ -229,7 +229,10 @@ object BitwardenApi {
         val message = json?.string("message", "Message")
         val details = json?.optJSONObject("validationErrors") ?: json?.optJSONObject("ValidationErrors")
         val first = details?.keys()?.asSequence()?.firstOrNull()?.let { details.optJSONArray(it)?.optString(0) }
-        return listOfNotNull(message, first).joinToString(": ").ifEmpty { "Bitwarden error $status" }
+        return listOfNotNull(message, first).joinToString(": ").ifEmpty {
+            if (status in 300..399) "Bitwarden server answered with an unexpected redirect ($status); not following it."
+            else "Bitwarden error $status"
+        }
     }
 
     /** Bitwarden answers in PascalCase or camelCase depending on endpoint and version. */
@@ -271,6 +274,7 @@ object BitwardenApi {
     ): Pair<Int, String> {
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
+            instanceFollowRedirects = false // never replay the Authorization header to another URL
             connectTimeout = 15_000
             readTimeout = 30_000
             setRequestProperty("Accept", "application/json")

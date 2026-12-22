@@ -46,9 +46,11 @@ class FakeHttpServer {
                 } catch (e: Throwable) {
                     500 to "{\"message\":\"${e.message}\"}"
                 }
-                val bytes = text.toByteArray()
+                // For 3xx the "text" is the Location target.
+                val redirect = if (status in 300..399) "Location: $text\r\n" else ""
+                val bytes = if (redirect.isEmpty()) text.toByteArray() else ByteArray(0)
                 connection.getOutputStream().apply {
-                    write("HTTP/1.1 $status X\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                    write("HTTP/1.1 $status X\r\n${redirect}Content-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
                     write(bytes)
                     flush()
                 }
