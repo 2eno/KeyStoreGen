@@ -153,4 +153,14 @@ class GitHubApiTest {
         assertEquals(101, names.size)
         assertTrue("LAST" in names)
     }
+
+    @Test
+    fun redirectIsNotFollowedAndTokenIsNotForwarded() {
+        http.route("/user") { 302 to "/elsewhere" }
+        http.route("/elsewhere") { 200 to "{}" }
+        val e = failure(302, "")
+        assertTrue(e.message!!.contains("redirect"))
+        assertEquals(listOf("/user"), requests.map { it.path })
+        assertEquals(1, requests.count { it.header("Authorization") != null })
+    }
 }

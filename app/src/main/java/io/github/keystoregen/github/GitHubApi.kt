@@ -131,6 +131,7 @@ object GitHubApi {
     private fun request(method: String, path: String, token: String, body: String? = null): String? {
         val connection = (URL(apiBase + path).openConnection() as HttpURLConnection).apply {
             requestMethod = method
+            instanceFollowRedirects = false // never replay the Authorization header to another URL
             connectTimeout = 15_000
             readTimeout = 30_000
             setRequestProperty("Accept", "application/vnd.github+json")
@@ -157,6 +158,7 @@ object GitHubApi {
     }
 
     private fun describe(status: Int, message: String) = when (status) {
+        in 300..399 -> "GitHub answered with an unexpected redirect ($status); not following it."
         401 -> "GitHub rejected the sign-in. Sign in again."
         403 -> "No permission${if (message.isNotEmpty()) ": $message" else ""}. Writing secrets needs admin access to the repository, or a token with “Secrets: read and write”."
         404 -> "Not found. The repository may not exist, or the token can't see it."
@@ -167,6 +169,7 @@ object GitHubApi {
         val body = fields.joinToString("&") { (k, v) -> "$k=${URLEncoder.encode(v, "UTF-8")}" }
         val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
+            instanceFollowRedirects = false
             connectTimeout = 15_000
             readTimeout = 30_000
             doOutput = true
