@@ -136,8 +136,8 @@ with a hint to save the file instead.
 ```sh
 ./gradlew assembleDebug          # debug build
 ./gradlew testDebugUnitTest      # unit tests
-./gradlew assembleRelease        # signed if signing.properties or the env vars exist,
-                                 # otherwise with the debug key
+./gradlew assembleRelease        # needs signing.properties or the env vars; fails otherwise
+./gradlew assembleRelease -PallowDebugSigning=true   # local only: use the debug key
 ```
 
 Requires JDK 17+ and the Android SDK (compileSdk 36). Min. Android 10.
