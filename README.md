@@ -60,9 +60,10 @@ app, such as patch bundles or plugins, isn't checked for a signature.
    | `KEYSTORE_ALIAS_PASSWORD` | the key password                     |
 
    After that, for this repository:
-   - **Releases** (`v*` tags): every release is signed with your key, and the
-     "throwaway debug key" warning in the release notes goes away. A stable release
-     (a tag without `-suffix`, e.g. `v1.2.0`) fails on purpose until these secrets exist.
+   - **Releases** (`v*` tags): every release is signed with your key. Tag, `main` and
+     manual builds, prereleases included, fail on purpose until these secrets exist;
+     CI never publishes a debug-signed APK. Pull requests build with the debug key
+     and publish nothing.
    - **Nightly builds:** CI also publishes a signed "Nightly Build" release on each
      push to `main`.
 
