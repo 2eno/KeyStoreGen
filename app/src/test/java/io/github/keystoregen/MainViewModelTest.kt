@@ -1,10 +1,25 @@
 package io.github.keystoregen
 
 import org.junit.Assert.assertEquals
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 class MainViewModelTest {
+    @Before
+    fun setUp() = Dispatchers.setMain(UnconfinedTestDispatcher())
+
+    @After
+    fun tearDown() = Dispatchers.resetMain()
+
     private fun path(input: String) = MainViewModel().apply { repository = input }.repositoryPath
 
     @Test
@@ -33,5 +48,23 @@ class MainViewModelTest {
         assertEquals("At least $min characters", vm.passwordError)
         vm.password = "x".repeat(min)
         assertNull(vm.passwordError)
+    }
+
+    @Test
+    fun successfulExportClearsTypedPasswords() {
+        val min = KeystoreGenerator.MIN_PASSWORD_LENGTH
+        val vm = MainViewModel().apply { customPassword = true }
+        vm.useKeystore(KeystoreGenerator.generate("a", "x".repeat(min), Subject("a"), 1, KeyType.EC_P256), null)
+        vm.password = "x".repeat(min)
+        vm.filePassword = "f".repeat(min)
+        vm.filePasswordConfirm = "f".repeat(min)
+
+        val done = CompletableFuture<Result<ByteArray>>()
+        vm.exportBitwarden { done.complete(it) }
+
+        assertTrue(done.get(60, TimeUnit.SECONDS).isSuccess)
+        assertEquals("", vm.password)
+        assertEquals("", vm.filePassword)
+        assertEquals("", vm.filePasswordConfirm)
     }
 }
