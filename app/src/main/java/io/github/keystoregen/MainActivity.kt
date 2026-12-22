@@ -23,8 +23,6 @@ class MainActivity : FragmentActivity() {
         window.isNavigationBarContrastEnforced = false
         // Passwords and keys are on screen: keep them out of screenshots and the recents preview.
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        // Catch up on a clear whose alarm was lost (reboot, process death).
-        ClipboardClearScheduler.clearIfDue(this)
         setContent {
             KeyStoreGenTheme {
                 App()
@@ -32,9 +30,10 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    override fun onDestroy() {
-        // Leaving the app (e.g. to paste into a password manager) must not clear; closing it should.
-        if (isFinishing) ClipboardClearScheduler.clearIfDue(this, force = true)
-        super.onDestroy()
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Catch up on a clear whose alarm was lost (reboot, force stop). Not in onCreate: the clipboard
+        // is only readable with focus, and without reading it a newer clip would be wiped.
+        if (hasFocus) ClipboardClearScheduler.clearIfDue(this)
     }
 }

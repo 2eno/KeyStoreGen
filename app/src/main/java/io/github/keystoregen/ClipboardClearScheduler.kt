@@ -9,20 +9,30 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
+import android.os.SystemClock
 
 /**
- * Copies secrets to the clipboard and makes sure they are cleared later, even if the process is killed:
- * the pending clear (fingerprint + due time, no secret) is stored in preferences and an inexact one-shot
- * alarm fires [ClipboardClearReceiver]. [clearIfDue] also runs on app start to catch up on a lost alarm.
+ * Copies secrets to the clipboard and makes sure they are cleared later, even if the process is killed.
+ * [ClipboardClearer] holds the logic; this is its Android side: the pending clear (salted fingerprint +
+ * due time, no secret) lives in preferences, backed by a timer and an inexact one-shot alarm that fires
+ * [ClipboardClearReceiver].
+ *
+ * A clip the user copied in the meantime is only kept if the clipboard is readable, i.e. the app has
+ * focus. In the background (timer or alarm) it cannot be read and is cleared in any case.
  */
 object ClipboardClearScheduler {
     private const val PREFS = "clipboard_clear"
     private const val KEY_FINGERPRINT = "fingerprint"
+    private const val KEY_SALT = "salt"
     private const val KEY_DUE = "due"
 
+    private val handler = Handler(Looper.getMainLooper())
+    private val timerToken = Any()
+
     fun copy(context: Context, label: String, value: String, sensitive: Boolean) {
-        val clipboard = context.getSystemService(ClipboardManager::class.java)
         val clip = ClipData.newPlainText(label, value)
         if (sensitive) {
             clip.description.extras = PersistableBundle().apply {
@@ -34,49 +44,63 @@ object ClipboardClearScheduler {
                 }
             }
         }
-        clipboard.setPrimaryClip(clip)
-        if (sensitive) schedule(context, pendingClipboardClear(value, System.currentTimeMillis()))
-        else cancel(context)
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+        clearer(context).onCopied(value, sensitive)
     }
 
-    private fun schedule(context: Context, pending: PendingClipboardClear) {
-        // A newer copy replaces the pending clear (same PendingIntent, same prefs keys).
-        prefs(context).edit().putString(KEY_FINGERPRINT, pending.fingerprint).putLong(KEY_DUE, pending.dueAtMs).apply()
-        context.getSystemService(AlarmManager::class.java)
-            .setAndAllowWhileIdle(AlarmManager.RTC, pending.dueAtMs, alarmIntent(context))
-    }
+    /** Call from the alarm, or once the app has window focus: without focus a newer clip is not seen. */
+    fun clearIfDue(context: Context) = clearer(context).clearIfDue()
 
-    private fun cancel(context: Context) {
-        context.getSystemService(AlarmManager::class.java).cancel(alarmIntent(context))
-        prefs(context).edit().clear().apply()
-    }
+    private fun clearer(context: Context) = ClipboardClearer(AndroidEnv(context.applicationContext))
 
-    private fun load(context: Context): PendingClipboardClear? {
-        val p = prefs(context)
-        val fp = p.getString(KEY_FINGERPRINT, null) ?: return null
-        return PendingClipboardClear(fp, p.getLong(KEY_DUE, 0L))
-    }
+    private class AndroidEnv(private val context: Context) : ClipboardClearEnv {
+        private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        private val clipboard = context.getSystemService(ClipboardManager::class.java)
+        private val alarms = context.getSystemService(AlarmManager::class.java)
 
-    /** Clears the clipboard if a pending clear exists and is due (or [force]d) and the clip is still ours. */
-    fun clearIfDue(context: Context, force: Boolean = false) {
-        val pending = load(context) ?: return
-        if (!force && !pending.isDue(System.currentTimeMillis())) return
-        val clipboard = context.getSystemService(ClipboardManager::class.java)
-        val current = runCatching {
-            clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+        override var stored: PendingClipboardClear?
+            get() {
+                val fingerprint = prefs.getString(KEY_FINGERPRINT, null) ?: return null
+                val salt = prefs.getString(KEY_SALT, null) ?: return null
+                return PendingClipboardClear(fingerprint, salt, prefs.getLong(KEY_DUE, 0L))
+            }
+            set(value) {
+                val editor = prefs.edit().clear()
+                if (value != null) {
+                    editor.putString(KEY_FINGERPRINT, value.fingerprint)
+                        .putString(KEY_SALT, value.salt)
+                        .putLong(KEY_DUE, value.dueAtMs)
+                }
+                editor.apply()
+            }
+
+        override fun now() = System.currentTimeMillis()
+
+        override fun setAlarm(dueAtMs: Long) =
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC, dueAtMs, alarmIntent())
+
+        override fun cancelAlarm() = alarms.cancel(alarmIntent())
+
+        override fun startTimer(delayMs: Long) {
+            cancelTimer()
+            handler.postAtTime({ clearer(context).onTimer() }, timerToken, SystemClock.uptimeMillis() + delayMs)
+        }
+
+        override fun cancelTimer() = handler.removeCallbacksAndMessages(timerToken)
+
+        override fun readClipboard(): String? = runCatching {
+            clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.let { it.getItemAt(0).text?.toString() ?: "" }
         }.getOrNull()
-        if (pending.shouldClear(current)) clipboard.clearPrimaryClip()
-        cancel(context)
+
+        override fun clearClipboard() = clipboard.clearPrimaryClip()
+
+        private fun alarmIntent(): PendingIntent = PendingIntent.getBroadcast(
+            context,
+            0,
+            Intent(context, ClipboardClearReceiver::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
     }
-
-    private fun prefs(context: Context) = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-
-    private fun alarmIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
-        context.applicationContext,
-        0,
-        Intent(context.applicationContext, ClipboardClearReceiver::class.java),
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
 }
 
 class ClipboardClearReceiver : BroadcastReceiver() {
