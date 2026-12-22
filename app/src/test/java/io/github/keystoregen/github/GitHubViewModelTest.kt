@@ -2,6 +2,7 @@ package io.github.keystoregen.github
 
 import android.app.Application
 import io.github.keystoregen.bitwarden.FakeHttpServer
+import java.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -160,5 +161,25 @@ class GitHubViewModelTest {
         val failed = vm.upload as Upload.Failed
         assertFalse(failed.message.contains("hunter2-SECRET"))
         assertFalse(vm.upload.toString().contains("hunter2-SECRET"))
+    }
+
+    @Test
+    fun partialUploadFailureListsWrittenAndMissingNamesWithoutValues() {
+        val vm = signedIn()
+        val key = Base64.getEncoder().encodeToString(ByteArray(32) { 9 })
+        http.route("/repos/o/r/actions/secrets/public-key") { 200 to """{"key_id":"kid","key":"$key"}""" }
+        http.route("/repos/o/r/actions/secrets/A") { 204 to "" }
+        http.route("/repos/o/r/actions/secrets/B") { 204 to "" }
+        http.route("/repos/o/r/actions/secrets/C") { 500 to """{"message":"boom"}""" }
+        http.route("/repos/o/r/actions/secrets/D") { 204 to "" }
+        val secrets = listOf("A", "B", "C", "D").map { it to "value-of-$it" }
+
+        vm.uploadSecrets("o/r", secrets, overwrite = true)
+        waitFor("upload") { vm.upload is Upload.Failed }
+
+        val failed = vm.upload as Upload.Failed
+        assertEquals(listOf("A", "B"), failed.written)
+        assertEquals(listOf("C", "D"), failed.missing)
+        assertFalse(failed.toString().contains("value-of-"))
     }
 }
