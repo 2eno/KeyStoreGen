@@ -87,6 +87,7 @@ class BitwardenImportTest {
         val cases = listOf(
             """"kdfType":0,"kdfIterations":0""",
             """"kdfType":0,"kdfIterations":-1""",
+            """"kdfType":0,"kdfIterations":${BitwardenExport.Kdf.MAX_PBKDF2_ITERATIONS + 1}""",
             """"kdfType":0,"kdfIterations":2147483647""",
             """"kdfType":1,"kdfIterations":3,"kdfMemory":2147483647,"kdfParallelism":2""",
             """"kdfType":1,"kdfIterations":3,"kdfMemory":64,"kdfParallelism":0""",
@@ -101,6 +102,21 @@ class BitwardenImportTest {
             } catch (e: IllegalArgumentException) {
                 assertTrue(e.message!!.contains("Unsupported or unsafe KDF settings"))
             }
+        }
+    }
+
+    @Test
+    fun maximumPbkdf2IterationsPassValidation() {
+        val json = """{"encrypted":true,"passwordProtected":true,"salt":"c2FsdA==","kdfType":0,""" +
+            """"kdfIterations":${BitwardenExport.Kdf.MAX_PBKDF2_ITERATIONS},""" +
+            """"encKeyValidation_DO_NOT_EDIT":"x","data":"x"}"""
+        try {
+            BitwardenImport.read(json, "pw")
+            fail("expected a failure after key derivation")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!, !e.message!!.contains("unsafe KDF"))
+        } catch (e: WrongPasswordException) {
+            // validation passed; the dummy payload fails later
         }
     }
 }
