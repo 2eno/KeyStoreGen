@@ -120,7 +120,7 @@ class BitwardenApiTest {
         assertEquals("device-1", lastForm["deviceIdentifier"])
         assertEquals(email, String(Base64.getUrlDecoder().decode(lastHeaders.entries.first { it.key.equals("Auth-Email", true) }.value)))
 
-        val keystore = KeystoreGenerator.generate("release", "store-pass", Subject("App"), 25, KeyType.RSA_4096)
+        val keystore = KeystoreGenerator.generate("release", "store-password", Subject("App"), 25, KeyType.RSA_4096)
         assertEquals("cipher-1", BitwardenApi.saveKeystore(session, keystore, "App signing key", SecretNames("WEAR_")))
 
         val cipher = savedCipher!!
@@ -134,9 +134,9 @@ class BitwardenApiTest {
         val decoded = (0 until fields.length()).associate { i ->
             fields.getJSONObject(i).let { dec(it.getString("name")) to dec(it.getString("value")) }
         }
-        assertEquals("store-pass", decoded["WEAR_KEYSTORE_PASSWORD"])
+        assertEquals("store-password", decoded["WEAR_KEYSTORE_PASSWORD"])
         assertEquals("release", decoded["WEAR_KEYSTORE_ALIAS"])
-        assertEquals("store-pass", decoded["WEAR_KEYSTORE_ALIAS_PASSWORD"])
+        assertEquals("store-password", decoded["WEAR_KEYSTORE_ALIAS_PASSWORD"])
         assertEquals(keystore.sha256, decoded["SHA-256 fingerprint"])
     }
 

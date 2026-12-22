@@ -64,20 +64,20 @@ class MainViewModel : ViewModel() {
     }
     val yearsError get() = if (years?.let { it in 1..1000 } == true) null else "1 to 1000"
     val countryError get() = if (country.isEmpty() || Regex("[A-Za-z]{2}").matches(country)) null else "Two letters, e.g. DE"
-    val passwordError get() = if (!customPassword || password.length >= 6) null else "At least 6 characters"
+    val passwordError get() = if (!customPassword || password.length >= KeystoreGenerator.MIN_PASSWORD_LENGTH) null else "At least ${KeystoreGenerator.MIN_PASSWORD_LENGTH} characters"
     val prefixError get() = if (SecretNames.isValidPrefix(secretPrefix.trim())) null else "Letters, digits and _ only"
 
     val canGenerate get() = !generating && listOf(aliasError, yearsError, countryError, passwordError).all { it == null }
 
     val filePasswordError get() = when {
-        filePassword.isNotEmpty() && filePassword.length < BitwardenExport.MIN_PASSWORD_LENGTH ->
-            "At least ${BitwardenExport.MIN_PASSWORD_LENGTH} characters"
+        filePassword.isNotEmpty() && filePassword.length < KeystoreGenerator.MIN_PASSWORD_LENGTH ->
+            "At least ${KeystoreGenerator.MIN_PASSWORD_LENGTH} characters"
         else -> null
     }
     val filePasswordConfirmError get() =
         if (filePasswordConfirm.isNotEmpty() && filePasswordConfirm != filePassword) "Doesn't match" else null
     val canExport get() = !exporting && keystore != null &&
-        filePassword.length >= BitwardenExport.MIN_PASSWORD_LENGTH && filePassword == filePasswordConfirm
+        filePassword.length >= KeystoreGenerator.MIN_PASSWORD_LENGTH && filePassword == filePasswordConfirm
 
     fun generate(onError: (Throwable) -> Unit) {
         val years = years ?: return

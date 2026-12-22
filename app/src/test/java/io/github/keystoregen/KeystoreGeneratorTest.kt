@@ -80,4 +80,15 @@ class KeystoreGeneratorTest {
         // The keystore must open with the original password, not a zeroed buffer.
         assertTrue(load(generated).getKey("a", password.toCharArray()) is PrivateKey)
     }
+
+    @Test
+    fun passwordOfMinimumLengthIsAcceptedAndShorterRejected() {
+        val min = KeystoreGenerator.MIN_PASSWORD_LENGTH
+        assertTrue(min >= 12)
+        KeystoreGenerator.generate("a", "x".repeat(min), Subject("X"), 1, KeyType.EC_P256)
+        val e = org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            KeystoreGenerator.generate("a", "x".repeat(min - 1), Subject("X"), 1, KeyType.EC_P256)
+        }
+        assertTrue(e.message!!.contains("$min"))
+    }
 }

@@ -20,7 +20,7 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ImportViewModelTest {
-    private val generated = KeystoreGenerator.generate("upload", "store-pass", io.github.keystoregen.Subject("Test"), 25, KeyType.RSA_2048)
+    private val generated = KeystoreGenerator.generate("upload", "store-password", io.github.keystoregen.Subject("Test"), 25, KeyType.RSA_2048)
     private val vm get() = model
 
     private lateinit var model: ImportViewModel
@@ -65,7 +65,7 @@ class ImportViewModelTest {
     fun fileImportSucceedsAndClearsSecretsOnceHandedOver() {
         vm.fileLoaded("release.p12", generated.bytes)
         assertTrue(vm.hasKeystore)
-        vm.storePassword = "store-pass"
+        vm.storePassword = "store-password"
         vm.unlock()
         settle()
         assertEquals(listOf("upload"), vm.entries.map { it.alias })
@@ -93,7 +93,7 @@ class ImportViewModelTest {
     @Test
     fun wrongKeyPasswordFailsAndKeepsStateForRetry() {
         vm.fileLoaded("release.p12", generated.bytes)
-        vm.storePassword = "store-pass"
+        vm.storePassword = "store-password"
         vm.unlock()
         settle()
         vm.separateKeyPassword = true
@@ -124,7 +124,7 @@ class ImportViewModelTest {
         vm.pasted = Base64.getMimeEncoder().encodeToString(generated.bytes)
         vm.usePasted()
         assertTrue(vm.hasKeystore)
-        vm.storePassword = "store-pass"
+        vm.storePassword = "store-password"
         vm.unlock()
         settle()
         val (keystore, _) = finish()
@@ -159,7 +159,7 @@ class ImportViewModelTest {
     @Test
     fun switchingSourceDropsTheLoadedKeystore() {
         vm.fileLoaded("release.p12", generated.bytes)
-        vm.storePassword = "store-pass"
+        vm.storePassword = "store-password"
         vm.selectSource(ImportSource.PASTE)
         assertNoSecrets()
         assertNull(vm.fileName)
