@@ -77,6 +77,9 @@ class SigningKeystore(
 }
 
 object KeystoreGenerator {
+    /** Minimum length for keystore, key and export-file passwords. */
+    const val MIN_PASSWORD_LENGTH = 12
+
     private const val PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
     private val random = SecureRandom()
 
@@ -106,7 +109,7 @@ object KeystoreGenerator {
         keyType: KeyType = KeyType.RSA_4096,
     ): SigningKeystore {
         require(alias.isNotBlank()) { "The alias is empty" }
-        require(password.length >= 6) { "The password needs at least 6 characters" }
+        require(password.length >= MIN_PASSWORD_LENGTH) { "The password needs at least $MIN_PASSWORD_LENGTH characters" }
         require(subject.commonName.isNotBlank()) { "The certificate name is empty" }
         require(validityYears in 1..1000) { "The validity must be 1 to 1000 years" }
 

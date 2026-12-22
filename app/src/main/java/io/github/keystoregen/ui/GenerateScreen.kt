@@ -46,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.keystoregen.KeyType
+import io.github.keystoregen.KeystoreGenerator
 import io.github.keystoregen.MainViewModel
 import io.github.keystoregen.Snippets
 import io.github.keystoregen.secrets
@@ -184,7 +185,7 @@ private fun PasswordCard(vm: MainViewModel) {
         if (vm.customPassword) {
             Field(
                 vm.password, { vm.password = it }, "Password",
-                supporting = "Used for the keystore and the key", error = vm.passwordError, secret = true,
+                supporting = "At least ${KeystoreGenerator.MIN_PASSWORD_LENGTH} characters; used for the keystore and the key", error = vm.passwordError, secret = true,
             )
         } else {
             Body("A random 32-character password, used for the keystore and the key. PKCS#12 keystores have one password for both, so KEYSTORE_PASSWORD and KEYSTORE_ALIAS_PASSWORD are the same.")

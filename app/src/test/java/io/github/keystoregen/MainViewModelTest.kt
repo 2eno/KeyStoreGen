@@ -24,4 +24,14 @@ class MainViewModelTest {
         assertEquals(false, SecretNames.isValidPrefix("1A"))
         assertEquals(false, SecretNames.isValidPrefix("A-B"))
     }
+
+    @Test
+    fun customPasswordNeedsMinimumLength() {
+        val min = KeystoreGenerator.MIN_PASSWORD_LENGTH
+        val vm = MainViewModel().apply { customPassword = true }
+        vm.password = "x".repeat(min - 1)
+        assertEquals("At least $min characters", vm.passwordError)
+        vm.password = "x".repeat(min)
+        assertNull(vm.passwordError)
+    }
 }

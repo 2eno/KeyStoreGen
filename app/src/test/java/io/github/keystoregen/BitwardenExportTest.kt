@@ -26,9 +26,18 @@ class BitwardenExportTest {
 
     @Test
     fun jsonStringsAreEscaped() {
-        val keystore = KeystoreGenerator.generate("a", "pass\"word\\", Subject("a"), 1, KeyType.EC_P256)
+        val keystore = KeystoreGenerator.generate("a", "pass\"word\\1234", Subject("a"), 1, KeyType.EC_P256)
         val plain = BitwardenExport.plainJson(keystore, "quote \" and\nnewline", SecretNames())
         assertTrue(plain.contains("""quote \" and\u000anewline"""))
-        assertTrue(plain.contains("""pass\"word\\"""))
+        assertTrue(plain.contains("""pass\"word\\1234"""))
+    }
+
+    @Test
+    fun filePasswordNeedsMinimumLength() {
+        val min = KeystoreGenerator.MIN_PASSWORD_LENGTH
+        BitwardenExport.encryptedJson("{}", "x".repeat(min))
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java) {
+            BitwardenExport.encryptedJson("{}", "x".repeat(min - 1))
+        }
     }
 }

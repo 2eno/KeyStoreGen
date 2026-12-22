@@ -14,7 +14,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class BitwardenImportTest {
-    private val keystore = KeystoreGenerator.generate("release", "store-pass", Subject("App"), 25, KeyType.EC_P256)
+    private val keystore = KeystoreGenerator.generate("release", "store-password", Subject("App"), 25, KeyType.EC_P256)
 
     @Test
     fun readsThisAppsPasswordProtectedExport() {
@@ -25,9 +25,9 @@ class BitwardenImportTest {
         val item = BitwardenImport.read(export, "a long file password").single()
         assertEquals("App signing key", item.itemName)
         assertArrayEquals(keystore.bytes, item.bytes)
-        assertEquals("store-pass", item.storePassword)
+        assertEquals("store-password", item.storePassword)
         assertEquals("release", item.alias)
-        assertEquals("store-pass", item.keyPassword)
+        assertEquals("store-password", item.keyPassword)
         assertEquals("WEAR_", item.prefix)
     }
 
@@ -49,11 +49,11 @@ class BitwardenImportTest {
         val notes = Base64.getMimeEncoder().encodeToString(keystore.bytes).replace("\r\n", "\\n")
         val json = """{"encrypted":false,"items":[
             {"type":1,"name":"Some login","notes":"not a keystore","login":{"password":"x"}},
-            {"type":1,"name":"Keystore login","notes":"$notes","login":{"password":"store-pass"}}
+            {"type":1,"name":"Keystore login","notes":"$notes","login":{"password":"store-password"}}
         ]}"""
         val item = BitwardenImport.read(json).single()
         assertEquals("Keystore login", item.itemName)
-        assertEquals("store-pass", item.storePassword)
+        assertEquals("store-password", item.storePassword)
         assertNull(item.alias)
         assertEquals("", item.prefix)
     }

@@ -20,7 +20,6 @@ import javax.crypto.spec.SecretKeySpec
  */
 object BitwardenExport {
     const val KDF_ITERATIONS = 600_000
-    const val MIN_PASSWORD_LENGTH = 12
 
     private const val CIPHER_SECURE_NOTE = 2
     private const val FIELD_TEXT = 0
@@ -49,6 +48,9 @@ object BitwardenExport {
     }
 
     fun encryptedJson(plainJson: String, filePassword: String): String {
+        require(filePassword.length >= KeystoreGenerator.MIN_PASSWORD_LENGTH) {
+            "The file password needs at least ${KeystoreGenerator.MIN_PASSWORD_LENGTH} characters"
+        }
         val salt = b64.encodeToString(ByteArray(16).also(random::nextBytes))
         val key = deriveKey(filePassword, salt, KDF_ITERATIONS)
         return """{"encrypted":true,"passwordProtected":true,"salt":${str(salt)},"kdfType":0,""" +
