@@ -6,6 +6,7 @@ import java.security.PrivateKey
 import java.security.Signature
 import java.security.cert.X509Certificate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -79,5 +80,70 @@ class KeystoreGeneratorTest {
         assertEquals(32, generated.password.length)
         // The keystore must open with the original password, not a zeroed buffer.
         assertTrue(load(generated).getKey("a", password.toCharArray()) is PrivateKey)
+    }
+
+    private fun gen(
+        alias: String = "a",
+        password: String = "secret-password",
+        subject: Subject = Subject("X"),
+        years: Int = 1,
+    ) = KeystoreGenerator.generate(alias, password, subject, years, KeyType.EC_P256)
+
+    private fun assertRejected(message: String, block: () -> Unit) {
+        val e = assertThrows(IllegalArgumentException::class.java) { block() }
+        assertEquals(message, e.message)
+    }
+
+    @Test
+    fun blankAliasIsRejected() {
+        for (alias in listOf("", " ", "\t\n")) {
+            assertRejected("The alias is empty") { gen(alias = alias) }
+        }
+    }
+
+    @Test
+    fun oneCharacterAliasIsAccepted() {
+        assertEquals("a", gen(alias = "a").alias)
+    }
+
+    @Test
+    fun passwordShorterThanSixIsRejected() {
+        assertRejected("The password needs at least 6 characters") { gen(password = "") }
+        assertRejected("The password needs at least 6 characters") { gen(password = "12345") }
+    }
+
+    @Test
+    fun passwordOfExactlySixIsAccepted() {
+        val generated = gen(password = "123456")
+        assertTrue(load(generated).getKey("a", "123456".toCharArray()) is PrivateKey)
+    }
+
+    @Test
+    fun blankCommonNameIsRejected() {
+        for (cn in listOf("", "   ")) {
+            assertRejected("The certificate name is empty") { gen(subject = Subject(cn, organization = "Me")) }
+        }
+    }
+
+    @Test
+    fun singleCharacterCommonNameIsAccepted() {
+        val cert = load(gen(subject = Subject("Z"))).getCertificate("a") as X509Certificate
+        assertEquals("CN=Z", cert.subjectX500Principal.name)
+    }
+
+    @Test
+    fun validityOutsideOneToThousandYearsIsRejected() {
+        for (years in listOf(Int.MIN_VALUE, -1, 0, 1001, Int.MAX_VALUE)) {
+            assertRejected("The validity must be 1 to 1000 years") { gen(years = years) }
+        }
+    }
+
+    @Test
+    fun validityBoundariesAreAccepted() {
+        for (years in listOf(1, 1000)) {
+            val cert = load(gen(years = years)).getCertificate("a") as X509Certificate
+            val lifetimeYears = (cert.notAfter.time - cert.notBefore.time) / (365.25 * 24 * 3600 * 1000)
+            assertEquals(years.toDouble(), lifetimeYears, 1.0)
+        }
     }
 }
