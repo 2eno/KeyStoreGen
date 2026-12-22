@@ -30,15 +30,18 @@ object BitwardenExport {
 
     class Key(val enc: ByteArray, val mac: ByteArray)
 
+    /** The custom fields of the secure note as (name, value, type); shared by the export file and the API upload. */
+    fun itemFields(keystore: SigningKeystore, names: SecretNames): List<Triple<String, String, Int>> = listOf(
+        Triple(names.password, keystore.password, FIELD_HIDDEN),
+        Triple(names.alias, keystore.alias, FIELD_TEXT),
+        Triple(names.aliasPassword, keystore.keyPassword, FIELD_HIDDEN),
+        Triple("SHA-256 fingerprint", keystore.sha256, FIELD_TEXT),
+        Triple("SHA-1 fingerprint", keystore.sha1, FIELD_TEXT),
+        Triple("Valid until", keystore.certificate.notAfter.toInstant().toString(), FIELD_TEXT),
+    )
+
     fun plainJson(keystore: SigningKeystore, itemName: String, names: SecretNames): String {
-        val fields = listOf(
-            Triple(names.password, keystore.password, FIELD_HIDDEN),
-            Triple(names.alias, keystore.alias, FIELD_TEXT),
-            Triple(names.aliasPassword, keystore.keyPassword, FIELD_HIDDEN),
-            Triple("SHA-256 fingerprint", keystore.sha256, FIELD_TEXT),
-            Triple("SHA-1 fingerprint", keystore.sha1, FIELD_TEXT),
-            Triple("Valid until", keystore.certificate.notAfter.toInstant().toString(), FIELD_TEXT),
-        ).joinToString(",") { (name, value, type) ->
+        val fields = itemFields(keystore, names).joinToString(",") { (name, value, type) ->
             """{"name":${str(name)},"value":${str(value)},"type":$type,"linkedId":null}"""
         }
         return """{"encrypted":false,"folders":[],"items":[{"id":null,"organizationId":null,""" +
