@@ -5,7 +5,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -13,7 +16,9 @@ import kotlinx.coroutines.withContext
  * Holds the form and the generated key. The key lives only in memory: it survives
  * rotation, but is gone once the app process ends, unless the user saved it.
  */
-class MainViewModel : ViewModel() {
+class MainViewModel(
+    private val generationDispatcher: CoroutineDispatcher = Dispatchers.Default,
+) : ViewModel() {
     /** Generate a new key, or bring in an existing one. */
     var importing by mutableStateOf(false)
 
@@ -48,6 +53,7 @@ class MainViewModel : ViewModel() {
         private set
     var exporting by mutableStateOf(false)
         private set
+    private var generation: Job? = null
 
     val secretNames get() = SecretNames(secretPrefix.trim())
     val years get() = validityYears.toIntOrNull()
@@ -93,18 +99,23 @@ class MainViewModel : ViewModel() {
         )
         val type = keyType
         generating = true
-        viewModelScope.launch {
-            runCatching {
-                withContext(Dispatchers.Default) {
+        generation = viewModelScope.launch {
+            val result = runCatching {
+                withContext(generationDispatcher) {
                     KeystoreGenerator.generate(alias, password, subject, years, type)
                 }
-            }.onSuccess { keystore = it }.onFailure(onError)
+            }
+            // Cancelled by an import: the result must not replace the imported key.
+            ensureActive()
+            result.onSuccess { keystore = it }.onFailure(onError)
             generating = false
         }
     }
 
     /** Takes over an imported keystore, and the secret prefix it was stored under, if any. */
     fun useKeystore(imported: SigningKeystore, prefix: String?) {
+        generation?.cancel()
+        generating = false
         keystore = imported
         alias = imported.alias
         if (prefix != null && SecretNames.isValidPrefix(prefix)) secretPrefix = prefix
