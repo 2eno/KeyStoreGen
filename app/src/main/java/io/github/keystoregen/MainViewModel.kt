@@ -9,6 +9,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+private val GITHUB_PREFIX = Regex(
+    """^(?:(?:https?://(?:[^/@?#]+@)?)?(?:www\.)?github\.com/|(?:ssh://)?git@github\.com[:/])""",
+    RegexOption.IGNORE_CASE,
+)
+// Owners have no dots, so a host name can't pass as one.
+private val OWNER = Regex("[A-Za-z0-9_-]+")
+private val REPO_NAME = Regex("[A-Za-z0-9_.-]+")
+private val DOT_SEGMENTS = setOf(".", "..")
+
+private fun parseRepository(input: String): String? {
+    val prefix = GITHUB_PREFIX.find(input)
+    val path = if (prefix == null) input else {
+        input.substring(prefix.value.length).substringBefore('?').substringBefore('#')
+    }
+    val segments = path.removeSuffix("/").split('/')
+    // Only a URL may go deeper than owner/name.
+    if (segments.size < 2 || (prefix == null && segments.size > 2)) return null
+    if (segments.any { it in DOT_SEGMENTS }) return null
+    val owner = segments[0]
+    val name = segments[1].removeSuffix(".git")
+    if (!OWNER.matches(owner) || !REPO_NAME.matches(name) || name in DOT_SEGMENTS) return null
+    return "$owner/$name"
+}
+
 /**
  * Holds the form and the generated key. The key lives only in memory: it survives
  * rotation, but is gone once the app process ends, unless the user saved it.
@@ -55,10 +79,13 @@ class MainViewModel : ViewModel() {
     val secretNames get() = SecretNames(secretPrefix.trim())
     val years get() = validityYears.toIntOrNull()
 
-    /** The owner/name part of whatever the user pasted: a URL, a git remote or owner/name. */
-    val repositoryPath: String?
-        get() = Regex("""(?:github\.com[/:])?([\w.-]+/[\w.-]+?)(?:\.git)?/?$""")
-            .find(repository.trim())?.groupValues?.get(1)
+    /**
+     * The owner/name the secrets go to, from owner/name, a github.com URL (deeper links too) or a
+     * git remote. Null if it isn't clearly a GitHub repository.
+     */
+    val repositoryPath: String? get() = parseRepository(repository.trim())
+    val repositoryError get() =
+        if (repository.isBlank() || repositoryPath != null) null else "Not a GitHub repository"
 
     val aliasError get() = when {
         alias.isBlank() -> "Required"
