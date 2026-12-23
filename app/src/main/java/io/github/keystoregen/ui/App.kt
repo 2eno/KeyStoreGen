@@ -2,7 +2,10 @@ package io.github.keystoregen.ui
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -68,6 +71,13 @@ fun App(
     var error by remember { mutableStateOf<Throwable?>(null) }
     /** Runs once the user agrees to drop the current key. */
     var pendingReplace by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var confirmClose by remember { mutableStateOf(false) }
+    val activity = LocalActivity.current
+
+    // Before Android 12, Back finishes the root activity and the key with it; later it only backgrounds the app.
+    BackHandler(enabled = Build.VERSION.SDK_INT < Build.VERSION_CODES.S && vm.closingLosesKey) {
+        confirmClose = true
+    }
 
     fun message(text: String) {
         scope.launch {
@@ -208,6 +218,16 @@ fun App(
                 }) { Text("Replace") }
             },
             dismissButton = { TextButton(onClick = { pendingReplace = null }) { Text("Cancel") } },
+        )
+    }
+
+    if (confirmClose) {
+        AlertDialog(
+            onDismissRequest = { confirmClose = false },
+            title = { Text("Close and discard the key?") },
+            text = { Text("Unless you saved or backed it up, the current key is lost for good. Apps signed with it can then never be updated.") },
+            confirmButton = { TextButton(onClick = { activity?.finish() }) { Text("Close") } },
+            dismissButton = { TextButton(onClick = { confirmClose = false }) { Text("Cancel") } },
         )
     }
 
