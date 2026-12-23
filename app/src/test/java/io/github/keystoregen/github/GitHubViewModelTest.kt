@@ -195,4 +195,20 @@ class GitHubViewModelTest {
         assertTrue(failed.written.isEmpty())
         assertTrue(failed.missing.isEmpty())
     }
+
+    @Test
+    fun lowerCasePrefixStillAsksBeforeReplacingAnExistingSecret() {
+        val vm = signedIn()
+        http.route("/repos/o/r/actions/secrets") {
+            200 to """{"total_count":1,"secrets":[{"name":"WEAR_KEYSTORE"}]}"""
+        }
+        val methods = mutableListOf<String>()
+        http.filter = { methods += it.method; null }
+
+        vm.uploadSecrets("o/r", listOf("wear_KEYSTORE" to "value"))
+        waitFor("check") { vm.upload !is Upload.Checking }
+
+        assertEquals(Upload.ConfirmOverwrite("o/r", listOf("wear_KEYSTORE")), vm.upload)
+        assertEquals(listOf("GET"), methods)
+    }
 }

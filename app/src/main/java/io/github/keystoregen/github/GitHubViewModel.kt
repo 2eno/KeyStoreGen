@@ -169,7 +169,7 @@ class GitHubViewModel @JvmOverloads constructor(
             try {
                 if (!overwrite) {
                     upload = Upload.Checking
-                    val existing = io { GitHubApi.secretNames(token, repo) }.let { have -> names.filter { it in have } }
+                    val existing = io { GitHubApi.secretNames(token, repo) }.let { have -> names.filter { name -> have.any { it.equals(name, ignoreCase = true) } } }
                     if (existing.isNotEmpty()) {
                         upload = Upload.ConfirmOverwrite(repo, existing)
                         return@launch
