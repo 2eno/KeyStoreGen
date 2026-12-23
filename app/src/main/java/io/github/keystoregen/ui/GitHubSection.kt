@@ -85,7 +85,7 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
         }
         RepoSelector(repo, onClick = { showPicker = true; if (gh.repos.isEmpty()) gh.loadRepos() })
 
-        val upload = gh.upload
+        val upload = gh.uploadFor(keystore)
         val busy = upload is Upload.Checking || upload is Upload.Uploading
         val context = LocalContext.current
         var authStatus by remember { mutableStateOf(DeviceAuth.status(context)) }
@@ -104,7 +104,7 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
                     context,
                     title = "Add secrets to $target",
                     subtitle = "Confirm it's you to upload the signing key",
-                    onSuccess = { gh.uploadSecrets(target, secrets) },
+                    onSuccess = { gh.uploadSecrets(keystore, target, secrets) },
                     onError = { authError = it },
                 )
             },
@@ -136,6 +136,9 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
             )
         }
         authError?.let { Note(it, Icons.Outlined.ErrorOutline, warning = true) }
+        if (busy && gh.isForPreviousKey(keystore)) {
+            Note("This upload is for your previous key, not the current one.", Icons.Outlined.ErrorOutline, warning = true)
+        }
         UploadStatus(upload, total = 4, onOpen = { actions.openUrl("https://github.com/$it/settings/secrets/actions") })
     }
 
@@ -146,7 +149,7 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
     if (showPicker) {
         RepoPickerDialog(gh, onPick = { vm.repository = it; showPicker = false; gh.dismissUpload() }, onDismiss = { showPicker = false })
     }
-    (gh.upload as? Upload.ConfirmOverwrite)?.let { confirm ->
+    (gh.uploadFor(keystore) as? Upload.ConfirmOverwrite)?.let { confirm ->
         AlertDialog(
             onDismissRequest = gh::dismissUpload,
             icon = { Icon(Icons.Outlined.ErrorOutline, null) },
@@ -159,7 +162,7 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
             },
             confirmButton = {
                 TextButton(onClick = {
-                    gh.uploadSecrets(confirm.repo, keystore.secrets(vm.secretNames).map { it.name to it.value }, overwrite = true)
+                    gh.uploadSecrets(keystore, confirm.repo, keystore.secrets(vm.secretNames).map { it.name to it.value }, overwrite = true)
                 }) { Text("Replace") }
             },
             dismissButton = { TextButton(onClick = gh::dismissUpload) { Text("Cancel") } },
@@ -217,11 +220,15 @@ private fun UploadStatus(upload: Upload, total: Int, onOpen: (String) -> Unit) {
 
 internal fun failureNote(failed: Upload.Failed): String {
     if (failed.missing.isEmpty()) return failed.message
-    return listOf(
+    val count = failed.written.size + failed.missing.size
+    return listOfNotNull(
+        "The upload of your previous key to ${failed.repo} failed. It may now be only partly set up."
+            .takeIf { failed.previousKey },
         failed.message,
         "Written: ${failed.written.joinToString().ifEmpty { "none" }}",
         "Not confirmed: ${failed.missing.joinToString()}",
-        "Retrying writes all ${failed.written.size + failed.missing.size} again.",
+        if (failed.previousKey) "Uploading again writes all $count with the current key."
+        else "Retrying writes all $count again.",
     ).joinToString("\n")
 }
 
