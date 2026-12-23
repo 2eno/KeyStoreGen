@@ -9,6 +9,8 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -112,5 +114,24 @@ class MainViewModelTest {
         MainViewModel().exportBitwarden { done = it }
 
         assertTrue(done?.isFailure == true)
+    }
+
+    @Test
+    fun importDuringGenerationKeepsImportedKeystore() {
+        val generation = StandardTestDispatcher()
+        val vm = MainViewModel(generation).apply { keyType = KeyType.EC_P256 }
+        val imported = KeystoreGenerator.generate(
+            "imported", "x".repeat(KeystoreGenerator.MIN_PASSWORD_LENGTH), Subject("a"), 1, KeyType.EC_P256,
+        )
+        var error: Throwable? = null
+
+        vm.generate { error = it }
+        assertTrue(vm.generating)
+        vm.useKeystore(imported, null)
+        generation.scheduler.advanceUntilIdle()
+
+        assertSame(imported, vm.keystore)
+        assertFalse(vm.generating)
+        assertNull(error)
     }
 }
