@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.keystoregen.BuildConfig
+import io.github.keystoregen.SigningKeystore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -30,6 +31,9 @@ sealed interface Upload {
         val message: String,
         val written: List<String> = emptyList(),
         val missing: List<String> = emptyList(),
+        val repo: String = "",
+        /** The key this upload was for has since been replaced. */
+        val previousKey: Boolean = false,
     ) : Upload
 }
 
@@ -67,11 +71,11 @@ class GitHubViewModel @JvmOverloads constructor(
     var reposError by mutableStateOf<String?>(null)
         private set
 
-    var upload by mutableStateOf<Upload>(Upload.Idle)
-        private set
-    /** The key was replaced while [upload] was writing, so its report is about the old one. */
-    var uploadIsForPreviousKey by mutableStateOf(false)
-        private set
+    /** The last upload's state, together with the key it was started for. */
+    private var keyedUpload by mutableStateOf<Pair<SigningKeystore?, Upload>>(null to Upload.Idle)
+
+    /** Whatever key it belongs to; anything shown to the user goes through [uploadFor]. */
+    val upload: Upload get() = keyedUpload.second
 
     private var signInJob: Job? = null
     private var reposJob: Job? = null
@@ -166,8 +170,7 @@ class GitHubViewModel @JvmOverloads constructor(
         repos = emptyList()
         loadingRepos = false
         reposError = null
-        upload = Upload.Idle
-        uploadIsForPreviousKey = false
+        keyedUpload = null to Upload.Idle
         signOutReason = null
     }
 
@@ -200,27 +203,46 @@ class GitHubViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * What to show while [keystore] is the current key. Of a replaced key's upload, only two things
+     * remain: that it is still running (so no second one can interleave with it), and a failure that
+     * may have left the repository partly written.
+     */
+    fun uploadFor(keystore: SigningKeystore): Upload {
+        val state = upload
+        return when {
+            !isForPreviousKey(keystore) -> state
+            state is Upload.Checking || state is Upload.Uploading -> state
+            state is Upload.Failed && state.missing.isNotEmpty() -> state.copy(previousKey = true)
+            else -> Upload.Idle
+        }
+    }
+
+    fun isForPreviousKey(keystore: SigningKeystore): Boolean = keyedUpload.first.let { it != null && it !== keystore }
+
     /** Checks for secrets of the same names first, unless [overwrite] says that's settled. */
-    fun uploadSecrets(repo: String, secrets: List<Pair<String, String>>, overwrite: Boolean = false) {
+    fun uploadSecrets(keystore: SigningKeystore, repo: String, secrets: List<Pair<String, String>>, overwrite: Boolean = false) {
         val token = token ?: return
         // A running write is never restarted or cancelled from here, see [dismissUpload].
         if (upload is Upload.Uploading) return
         val names = secrets.map { it.first }
         uploadJob?.cancel()
-        uploadIsForPreviousKey = false
+        fun show(state: Upload) {
+            keyedUpload = keystore to state
+        }
         uploadJob = viewModelScope.launch {
             val written = mutableListOf<String>()
             var writing = false
             try {
                 if (!overwrite) {
-                    upload = Upload.Checking
+                    show(Upload.Checking)
                     val existing = io { GitHubApi.secretNames(token, repo) { ensureActive() } }.let { have -> names.filter { name -> have.any { it.equals(name, ignoreCase = true) } } }
                     if (existing.isNotEmpty()) {
-                        upload = Upload.ConfirmOverwrite(repo, existing)
+                        show(Upload.ConfirmOverwrite(repo, existing))
                         return@launch
                     }
                 }
-                upload = Upload.Uploading(repo, emptySet())
+                show(Upload.Uploading(repo, emptySet()))
                 io {
                     // The blocking loop doesn't notice cancellation, so it is checked before every write.
                     val onWrite = {
@@ -232,23 +254,20 @@ class GitHubViewModel @JvmOverloads constructor(
                         // On the main thread and only while not cancelled, so it can't undo a sign-out.
                         launch {
                             val current = upload
-                            if (current is Upload.Uploading) upload = current.copy(done = current.done + name)
+                            if (current is Upload.Uploading) show(current.copy(done = current.done + name))
                         }
                     }
                 }
-                upload = Upload.Done(repo, names)
+                show(Upload.Done(repo, names))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // As in [loadRepos]: after a sign-out this failure is no longer reported.
                 ensureActive()
                 val missing = if (writing) names - written.toSet() else emptyList()
-                val previousKey = uploadIsForPreviousKey
                 if (e.isRejectedToken()) signOutRejected(token, e)
-                // The report outlives that sign-out, so its note has to as well.
-                uploadIsForPreviousKey = previousKey
                 // Set after a sign-out too: it says which secrets were already written.
-                upload = Upload.Failed(e.message ?: e.toString(), written, missing)
+                show(Upload.Failed(e.message ?: e.toString(), written, missing, repo))
             }
         }
     }
@@ -260,13 +279,15 @@ class GitHubViewModel @JvmOverloads constructor(
     fun dismissUpload() {
         if (upload is Upload.Uploading) return
         uploadJob?.cancel()
-        upload = Upload.Idle
-        uploadIsForPreviousKey = false
+        keyedUpload = null to Upload.Idle
     }
 
-    /** Another key took the place of the one [upload] is about. */
+    /**
+     * Another key took the place of the current one. A check still in flight is cancelled, so it can't
+     * go on to write the replaced key; everything else is left to [uploadFor].
+     */
     fun keyReplaced() {
-        if (upload is Upload.Uploading) uploadIsForPreviousKey = true else dismissUpload()
+        if (upload is Upload.Checking) dismissUpload()
     }
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }

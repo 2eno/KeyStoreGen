@@ -3,6 +3,7 @@ package io.github.keystoregen.github
 import android.app.Application
 import androidx.lifecycle.viewModelScope
 import io.github.keystoregen.bitwarden.FakeHttpServer
+import io.github.keystoregen.testKeystore
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -33,6 +34,7 @@ class GitHubViewModelTest {
         override fun clear() { token = null }
     }
 
+    private val key = testKeystore()
     private lateinit var http: FakeHttpServer
     private val store = MemoryStore()
 
@@ -190,7 +192,7 @@ class GitHubViewModelTest {
     fun failedUploadReportsErrorWithoutLeakingSecretValues() {
         val vm = signedIn()
         http.route("/repos/o/r/actions/secrets") { 500 to """{"message":"boom"}""" }
-        vm.uploadSecrets("o/r", listOf("KEY_PASSWORD" to "hunter2-SECRET"), overwrite = true)
+        vm.uploadSecrets(key, "o/r", listOf("KEY_PASSWORD" to "hunter2-SECRET"), overwrite = true)
         waitFor("upload") { vm.upload is Upload.Failed }
         val failed = vm.upload as Upload.Failed
         assertFalse(failed.message.contains("hunter2-SECRET"))
@@ -200,15 +202,15 @@ class GitHubViewModelTest {
     @Test
     fun partialUploadFailureListsWrittenAndMissingNamesWithoutValues() {
         val vm = signedIn()
-        val key = Base64.getEncoder().encodeToString(ByteArray(32) { 9 })
-        http.route("/repos/o/r/actions/secrets/public-key") { 200 to """{"key_id":"kid","key":"$key"}""" }
+        val publicKey = Base64.getEncoder().encodeToString(ByteArray(32) { 9 })
+        http.route("/repos/o/r/actions/secrets/public-key") { 200 to """{"key_id":"kid","key":"$publicKey"}""" }
         http.route("/repos/o/r/actions/secrets/A") { 204 to "" }
         http.route("/repos/o/r/actions/secrets/B") { 204 to "" }
         http.route("/repos/o/r/actions/secrets/C") { 500 to """{"message":"boom"}""" }
         http.route("/repos/o/r/actions/secrets/D") { 204 to "" }
         val secrets = listOf("A", "B", "C", "D").map { it to "value-of-$it" }
 
-        vm.uploadSecrets("o/r", secrets, overwrite = true)
+        vm.uploadSecrets(key, "o/r", secrets, overwrite = true)
         waitFor("upload") { vm.upload is Upload.Failed }
 
         val failed = vm.upload as Upload.Failed
@@ -222,7 +224,7 @@ class GitHubViewModelTest {
         val vm = signedIn()
         http.route("/repos/o/r/actions/secrets/public-key") { 403 to """{"message":"nope"}""" }
 
-        vm.uploadSecrets("o/r", listOf("A" to "value-of-A", "B" to "value-of-B"), overwrite = true)
+        vm.uploadSecrets(key, "o/r", listOf("A" to "value-of-A", "B" to "value-of-B"), overwrite = true)
         waitFor("upload") { vm.upload is Upload.Failed }
 
         val failed = vm.upload as Upload.Failed
@@ -239,7 +241,7 @@ class GitHubViewModelTest {
         val methods = mutableListOf<String>()
         http.filter = { methods += it.method; null }
 
-        vm.uploadSecrets("o/r", listOf("wear_KEYSTORE" to "value"))
+        vm.uploadSecrets(key, "o/r", listOf("wear_KEYSTORE" to "value"))
         waitFor("check") { vm.upload !is Upload.Checking }
 
         assertEquals(Upload.ConfirmOverwrite("o/r", listOf("wear_KEYSTORE")), vm.upload)
@@ -265,10 +267,10 @@ class GitHubViewModelTest {
             204 to ""
         }
         // The public key shares the writes' prefix, so it has to be answered before the routes.
-        val key = Base64.getEncoder().encodeToString(ByteArray(32) { 9 })
-        http.filter = { if (it.path.endsWith("/public-key")) 200 to """{"key_id":"kid","key":"$key"}""" else null }
+        val publicKey = Base64.getEncoder().encodeToString(ByteArray(32) { 9 })
+        http.filter = { if (it.path.endsWith("/public-key")) 200 to """{"key_id":"kid","key":"$publicKey"}""" else null }
 
-        vm.uploadSecrets("o/r", listOf("A", "B", "C", "D").map { it to "value-of-$it" }, overwrite = true)
+        vm.uploadSecrets(key, "o/r", listOf("A", "B", "C", "D").map { it to "value-of-$it" }, overwrite = true)
         waitFor("first write") { puts.isNotEmpty() }
         waitForIdle(vm)
 
@@ -307,7 +309,21 @@ class GitHubViewModelTest {
             200 to """{"secrets":[{"name":"A"}]}"""
         }
 
-        vm.uploadSecrets("o/r", listOf("A" to "value-of-A"))
+        vm.uploadSecrets(key, "o/r", listOf("A" to "value-of-A"))
+        waitForIdle(vm)
+
+        assertEquals(Upload.Idle, vm.upload)
+    }
+
+    @Test
+    fun replacingTheKeyDuringTheCheckDropsItsResult() {
+        val vm = signedIn()
+        http.route("/repos/o/r/actions/secrets") {
+            vm.keyReplaced()
+            200 to """{"secrets":[]}"""
+        }
+
+        vm.uploadSecrets(key, "o/r", listOf("A" to "value-of-A"))
         waitForIdle(vm)
 
         assertEquals(Upload.Idle, vm.upload)
@@ -336,7 +352,7 @@ class GitHubViewModelTest {
         http.route("/repos/o/r/actions/secrets/A") { 204 to "" }
         http.route("/repos/o/r/actions/secrets/B") { 401 to """{"message":"Bad credentials"}""" }
 
-        vm.uploadSecrets("o/r", listOf("A" to "value-of-A", "B" to "value-of-B"), overwrite = true)
+        vm.uploadSecrets(key, "o/r", listOf("A" to "value-of-A", "B" to "value-of-B"), overwrite = true)
         waitFor("sign-out") { vm.token == null }
         waitForIdle(vm)
 
@@ -397,7 +413,7 @@ class GitHubViewModelTest {
         val page = List(100) { """{"name":"S$it"}""" }.joinToString(",", """{"secrets":[""", "]}")
         val requests = signOutOnFirstPage(vm, "/repos/o/r/actions/secrets", page)
 
-        vm.uploadSecrets("o/r", listOf("A" to "value-of-A"))
+        vm.uploadSecrets(key, "o/r", listOf("A" to "value-of-A"))
         waitFor("sign-out") { vm.token == null }
         waitForIdle(vm)
 
@@ -416,7 +432,7 @@ class GitHubViewModelTest {
                 204 to ""
             }
         }
-        vm.uploadSecrets("o/r", listOf("A", "B", "C", "D").map { it to "value-of-$it" }, overwrite = true)
+        vm.uploadSecrets(key, "o/r", listOf("A", "B", "C", "D").map { it to "value-of-$it" }, overwrite = true)
         waitFor("upload") { vm.upload is Upload.Done }
         waitForIdle(vm)
         return puts.toList()
@@ -429,20 +445,19 @@ class GitHubViewModelTest {
         val puts = uploadWithActionDuringFirstWrite(vm) { vm.dismissUpload() }
 
         assertEquals(listOf("A", "B", "C", "D"), puts)
-        assertFalse(vm.uploadIsForPreviousKey)
+        assertFalse(vm.isForPreviousKey(key))
     }
 
     @Test
-    fun replacingTheKeyDuringAWriteFinishesTheUploadAndMarksItsReport() {
+    fun replacingTheKeyDuringAWriteFinishesTheUploadAndHidesItsSuccess() {
         val vm = signedIn()
 
         val puts = uploadWithActionDuringFirstWrite(vm) { vm.keyReplaced() }
 
         assertEquals(listOf("A", "B", "C", "D"), puts)
-        assertTrue(vm.uploadIsForPreviousKey)
-        vm.dismissUpload()
-        assertEquals(Upload.Idle, vm.upload)
-        assertFalse(vm.uploadIsForPreviousKey)
+        val newKey = testKeystore()
+        assertTrue(vm.isForPreviousKey(newKey))
+        assertEquals(Upload.Idle, vm.uploadFor(newKey))
     }
 
     @Test
@@ -452,8 +467,7 @@ class GitHubViewModelTest {
 
         vm.keyReplaced()
 
-        assertEquals(Upload.Idle, vm.upload)
-        assertFalse(vm.uploadIsForPreviousKey)
+        assertEquals(Upload.Idle, vm.uploadFor(testKeystore()))
     }
 
     @Test
@@ -463,7 +477,7 @@ class GitHubViewModelTest {
 
         vm.signOut()
 
-        assertFalse(vm.uploadIsForPreviousKey)
+        assertFalse(vm.isForPreviousKey(testKeystore()))
     }
 
     @Test
@@ -478,12 +492,12 @@ class GitHubViewModelTest {
             204 to ""
         }
 
-        vm.uploadSecrets("o/r", listOf("A" to "value-of-A", "B" to "value-of-B"), overwrite = true)
+        vm.uploadSecrets(key, "o/r", listOf("A" to "value-of-A", "B" to "value-of-B"), overwrite = true)
         assertTrue(written.await(15, TimeUnit.SECONDS))
         waitForIdle(vm)
 
         assertEquals(Upload.Idle, vm.upload)
-        assertFalse(vm.uploadIsForPreviousKey)
+        assertFalse(vm.isForPreviousKey(testKeystore()))
     }
 
     @Test
@@ -496,12 +510,11 @@ class GitHubViewModelTest {
         }
         http.route("/repos/o/r/actions/secrets/B") { 401 to """{"message":"Bad credentials"}""" }
 
-        vm.uploadSecrets("o/r", listOf("A" to "value-of-A", "B" to "value-of-B"), overwrite = true)
+        vm.uploadSecrets(key, "o/r", listOf("A" to "value-of-A", "B" to "value-of-B"), overwrite = true)
         waitFor("sign-out") { vm.token == null }
         waitForIdle(vm)
 
-        assertTrue(vm.upload is Upload.Failed)
-        assertTrue(vm.uploadIsForPreviousKey)
+        assertTrue((vm.uploadFor(testKeystore()) as Upload.Failed).previousKey)
     }
 
     @Test
@@ -545,7 +558,7 @@ class GitHubViewModelTest {
             }
         }
 
-        vm.uploadSecrets("o/r", listOf("A" to "value-of-A", "B" to "value-of-B"), overwrite = true)
+        vm.uploadSecrets(key, "o/r", listOf("A" to "value-of-A", "B" to "value-of-B"), overwrite = true)
         waitFor("first write") { puts.isNotEmpty() }
         waitForIdle(vm)
 
@@ -600,7 +613,7 @@ class GitHubViewModelTest {
     @Test
     fun oldUploadRejectedAfterANewSignInKeepsTheNewSession() =
         rejectOldTokenAfterNewSignIn("/repos/o/r/actions/secrets") {
-            it.uploadSecrets("o/r", listOf("A" to "value-of-A"))
+            it.uploadSecrets(key, "o/r", listOf("A" to "value-of-A"))
         }
 
     @Test
@@ -635,5 +648,80 @@ class GitHubViewModelTest {
         waitForIdle(vm)
         assertNull(vm.reposError)
         assertFalse(vm.loadingRepos)
+    }
+
+    /** Routes for one secret "A"; the write waits for [release] and answers [status]. */
+    private fun routeUpload(release: CountDownLatch = CountDownLatch(0), status: Int = 204) {
+        val publicKey = Base64.getEncoder().encodeToString(ByteArray(32) { 9 })
+        http.route("/repos/o/r/actions/secrets/public-key") { 200 to """{"key_id":"kid","key":"$publicKey"}""" }
+        http.route("/repos/o/r/actions/secrets/A") {
+            release.await(10, TimeUnit.SECONDS)
+            status to ""
+        }
+    }
+
+    @Test
+    fun finishedUploadIsNotShownForAReplacedKey() {
+        val vm = signedIn()
+        routeUpload()
+        vm.uploadSecrets(key, "o/r", listOf("A" to "value"), overwrite = true)
+        waitFor("upload") { vm.uploadFor(key) is Upload.Done }
+
+        assertEquals(Upload.Idle, vm.uploadFor(testKeystore()))
+    }
+
+    @Test
+    fun uploadFinishingAfterTheKeyWasReplacedIsNotShownForTheNewKey() {
+        val vm = signedIn()
+        val release = CountDownLatch(1)
+        routeUpload(release)
+        val newKey = testKeystore()
+        vm.uploadSecrets(key, "o/r", listOf("A" to "value"), overwrite = true)
+        waitFor("write") { vm.uploadFor(key) is Upload.Uploading }
+
+        // Still shown as running, so no second upload can interleave with this one.
+        assertTrue(vm.uploadFor(newKey) is Upload.Uploading)
+        assertTrue(vm.isForPreviousKey(newKey))
+        release.countDown()
+        waitFor("upload") { vm.uploadFor(key) is Upload.Done }
+
+        assertEquals(Upload.Idle, vm.uploadFor(newKey))
+    }
+
+    @Test
+    fun partialFailureOfAReplacedKeyIsKeptAndLabelled() {
+        val vm = signedIn()
+        val release = CountDownLatch(1)
+        routeUpload(release, status = 500)
+        val newKey = testKeystore()
+        vm.uploadSecrets(key, "o/r", listOf("A" to "value"), overwrite = true)
+        release.countDown()
+        waitFor("upload") { vm.uploadFor(key) is Upload.Failed }
+
+        assertFalse((vm.uploadFor(key) as Upload.Failed).previousKey)
+        val failed = vm.uploadFor(newKey) as Upload.Failed
+        assertTrue(failed.previousKey)
+        assertEquals("o/r", failed.repo)
+        assertEquals(listOf("A"), failed.missing)
+    }
+
+    @Test
+    fun failureOfAReplacedKeyThatSentNothingIsHidden() {
+        val vm = signedIn()
+        http.route("/repos/o/r/actions/secrets/public-key") { 403 to """{"message":"nope"}""" }
+        vm.uploadSecrets(key, "o/r", listOf("A" to "value"), overwrite = true)
+        waitFor("upload") { vm.uploadFor(key) is Upload.Failed }
+
+        assertEquals(Upload.Idle, vm.uploadFor(testKeystore()))
+    }
+
+    @Test
+    fun overwriteQuestionOfAReplacedKeyIsNotAsked() {
+        val vm = signedIn()
+        http.route("/repos/o/r/actions/secrets") { 200 to """{"total_count":1,"secrets":[{"name":"A"}]}""" }
+        vm.uploadSecrets(key, "o/r", listOf("A" to "value"))
+        waitFor("check") { vm.uploadFor(key) is Upload.ConfirmOverwrite }
+
+        assertEquals(Upload.Idle, vm.uploadFor(testKeystore()))
     }
 }

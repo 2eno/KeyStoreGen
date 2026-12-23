@@ -25,4 +25,13 @@ class UploadFailureNoteTest {
     fun failureBeforeUploadingShowsOnlyTheMessage() {
         assertEquals("boom", failureNote(Upload.Failed("boom")))
     }
+
+    @Test
+    fun partialFailureOfThePreviousKeyIsLabelled() {
+        assertEquals(
+            "The upload of your previous key to o/r failed. It may now be only partly set up.\n" +
+                "boom\nWritten: A\nNot confirmed: B\nUploading again writes all 2 with the current key.",
+            failureNote(Upload.Failed("boom", listOf("A"), listOf("B"), repo = "o/r", previousKey = true)),
+        )
+    }
 }
