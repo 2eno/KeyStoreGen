@@ -85,6 +85,31 @@ class GitHubViewModelTest {
     }
 
     @Test
+    fun successfulSignInDropsTheTypedToken() {
+        http.route("/user") { 200 to """{"login":"octo"}""" }
+        http.route("/user/repos") { 200 to "[]" }
+        val vm = model()
+        vm.typedToken = "ghp_TOKEN"
+        vm.signInWithToken(vm.typedToken)
+        waitFor("sign-in") { !vm.signingIn }
+        assertEquals("ghp_TOKEN", vm.token)
+        assertEquals("", vm.typedToken)
+    }
+
+    @Test
+    fun rejectedTokenStaysInTheFieldUntilTheDialogIsDismissed() {
+        http.route("/user") { 401 to """{"message":"Bad credentials"}""" }
+        val vm = model()
+        vm.typedToken = "ghp_BAD"
+        vm.signInWithToken(vm.typedToken)
+        waitFor("sign-in") { !vm.signingIn }
+        assertEquals("ghp_BAD", vm.typedToken)
+
+        vm.cancelSignIn()
+        assertEquals("", vm.typedToken)
+    }
+
+    @Test
     fun oversizedResponseFailsSignIn() {
         http.route("/user") { 200 to """{"login":"${"x".repeat(2 shl 20)}"}""" }
         val vm = model()

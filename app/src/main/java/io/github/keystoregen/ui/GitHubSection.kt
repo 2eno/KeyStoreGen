@@ -237,7 +237,6 @@ private fun Progress(label: String, fraction: Float?) {
 @Composable
 private fun SignInDialog(gh: GitHubViewModel, actions: Actions, onDismiss: () -> Unit) {
     var useToken by rememberSaveable { mutableStateOf(!gh.deviceFlowAvailable) }
-    var token by rememberSaveable { mutableStateOf("") }
     val code = gh.deviceCode
 
     AlertDialog(
@@ -292,7 +291,7 @@ private fun SignInDialog(gh: GitHubViewModel, actions: Actions, onDismiss: () ->
                         Spacer(Modifier.size(6.dp))
                         Text("Create a fine-grained token")
                     }
-                    Field(token, { token = it }, "Token", secret = true, monospace = true)
+                    Field(gh.typedToken, { gh.typedToken = it }, "Token", secret = true, monospace = true)
                     if (gh.signingIn) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (!gh.deviceFlowAvailable) {
                         Body("This build has no OAuth client ID, so signing in with a code isn't available (see README).")
@@ -312,7 +311,7 @@ private fun SignInDialog(gh: GitHubViewModel, actions: Actions, onDismiss: () ->
         },
         confirmButton = {
             if (useToken) {
-                TextButton(onClick = { gh.signInWithToken(token) }, enabled = token.isNotBlank() && !gh.signingIn) { Text("Sign in") }
+                TextButton(onClick = { gh.signInWithToken(gh.typedToken) }, enabled = gh.typedToken.isNotBlank() && !gh.signingIn) { Text("Sign in") }
             } else if (code == null) {
                 TextButton(onClick = gh::startDeviceFlow, enabled = !gh.signingIn) { Text("Get code") }
             }
