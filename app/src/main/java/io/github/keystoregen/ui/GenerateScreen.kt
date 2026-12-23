@@ -316,7 +316,7 @@ private fun LocalBuildCard(vm: MainViewModel, actions: Actions) {
     val keystore = vm.keystore ?: return
     SectionCard("Signed builds on your computer", badge = "3", subtitle = "Optional") {
         Body("Put ${keystore.alias}.jks in the repository root and signing.properties next to it. Keep both out of git. KEYSTORE_FILE is relative to the app/ folder, hence the ../.")
-        CodeBlock(Snippets.signingProperties(keystore, vm.secretNames).replace(keystore.password, "••••••••").replace(keystore.keyPassword, "••••••••"))
+        CodeBlock(Snippets.signingPropertiesPreview(keystore, vm.secretNames))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedButton(onClick = actions.saveKeystore, modifier = Modifier.weight(1f).widthIn(min = 0.dp)) {
                 Icon(Icons.Outlined.Computer, null, Modifier.size(18.dp))

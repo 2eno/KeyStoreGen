@@ -1,6 +1,7 @@
 package io.github.keystoregen
 
 import java.util.Base64
+import java.util.Properties
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -188,6 +189,50 @@ class SecretNamesTest {
             "P_KEYSTORE_PASSWORD=a\nP_KEYSTORE_ALIAS=rel\nP_KEYSTORE_ALIAS_PASSWORD=b\nKEYSTORE_FILE=../rel.jks\n",
             text,
         )
+    }
+
+    // ─── signing.properties escaping ────────────────────────────────────
+
+    /** Loads the text the way the Gradle snippet does: the saved UTF-8 bytes via Properties.load(InputStream). */
+    private fun load(text: String) = Properties().apply { load(text.toByteArray().inputStream()) }
+
+    private fun assertRoundTrips(password: String, keyPassword: String, alias: String) {
+        val p = load(Snippets.signingProperties(keystore(alias, password, keyPassword), SecretNames()))
+        assertEquals(password, p.getProperty("KEYSTORE_PASSWORD"))
+        assertEquals(keyPassword, p.getProperty("KEYSTORE_ALIAS_PASSWORD"))
+        assertEquals(alias, p.getProperty("KEYSTORE_ALIAS"))
+        assertEquals("../$alias.jks", p.getProperty("KEYSTORE_FILE"))
+    }
+
+    @Test fun `non-ascii values load unchanged`() {
+        assertRoundTrips("pässwörd-日本😀", "schlüssel€", "Ключ")
+    }
+
+    @Test fun `backslashes load unchanged`() {
+        assertRoundTrips("pa\\ss\\nword\\", "\\u0041\\\\key", "my\\alias")
+    }
+
+    @Test fun `leading spaces load unchanged`() {
+        assertRoundTrips("  secret pw ", " key pw", " alias")
+    }
+
+    @Test fun `control characters and separators load unchanged`() {
+        assertRoundTrips("\tpw\n\r\u000c\u007f", "=:#! pw", "a=b:c")
+    }
+
+    @Test fun `preview masks both passwords`() {
+        val passwords = listOf(
+            "pässwörd-日本😀" to "schlüssel€",
+            "pa\\ss\\word" to "key\\pw",
+            "  secret pw" to " key pw",
+        )
+        for ((password, keyPassword) in passwords) {
+            val text = Snippets.signingPropertiesPreview(keystore("rel", password, keyPassword), SecretNames())
+            assertEquals(
+                "KEYSTORE_PASSWORD=••••••••\nKEYSTORE_ALIAS=rel\nKEYSTORE_ALIAS_PASSWORD=••••••••\nKEYSTORE_FILE=../rel.jks\n",
+                text,
+            )
+        }
     }
 
     @Test fun `keytool command per key type`() {
