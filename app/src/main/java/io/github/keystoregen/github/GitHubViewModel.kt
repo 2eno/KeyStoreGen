@@ -10,6 +10,7 @@ import io.github.keystoregen.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -52,6 +53,10 @@ class GitHubViewModel @JvmOverloads constructor(
     var signInError by mutableStateOf<String?>(null)
         private set
 
+    /** Why the app signed out by itself; null after a sign-out by the user. */
+    var signOutReason by mutableStateOf<String?>(null)
+        private set
+
     var repos by mutableStateOf<List<Repo>>(emptyList())
         private set
     var loadingRepos by mutableStateOf(false)
@@ -63,6 +68,8 @@ class GitHubViewModel @JvmOverloads constructor(
         private set
 
     private var signInJob: Job? = null
+    private var reposJob: Job? = null
+    private var uploadJob: Job? = null
 
     init {
         store.load()?.let { saved ->
@@ -72,7 +79,7 @@ class GitHubViewModel @JvmOverloads constructor(
                     .onSuccess { login = it; loadRepos() }
                     .onFailure { e ->
                         // A revoked token: forget it. Offline: keep it and try again later.
-                        if ((e as? GitHubException)?.status == 401) signOut()
+                        if (e.isRejectedToken() && token == saved) signOutRejected(e)
                     }
             }
         }
@@ -134,27 +141,47 @@ class GitHubViewModel @JvmOverloads constructor(
     private suspend fun finishSignIn(newToken: String) {
         val name = io { GitHubApi.user(newToken) }
         store.save(newToken)
+        signOutReason = null
         token = newToken
         login = name
         loadRepos()
     }
 
+    /** Cancels what is still running with the token; a request already in flight may finish. */
     fun signOut() {
+        reposJob?.cancel()
+        uploadJob?.cancel()
         store.clear()
         token = null
         login = null
         repos = emptyList()
+        loadingRepos = false
+        reposError = null
         upload = Upload.Idle
+        signOutReason = null
+    }
+
+    private fun Throwable.isRejectedToken() = (this as? GitHubException)?.status == 401
+
+    private fun signOutRejected(cause: Throwable) {
+        signOut()
+        signOutReason = cause.message
     }
 
     fun loadRepos() {
         val token = token ?: return
         loadingRepos = true
         reposError = null
-        viewModelScope.launch {
-            runCatching { io { GitHubApi.repos(token) } }
-                .onSuccess { repos = it }
-                .onFailure { reposError = it.message }
+        reposJob?.cancel()
+        reposJob = viewModelScope.launch {
+            try {
+                repos = io { GitHubApi.repos(token) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (e.isRejectedToken()) return@launch signOutRejected(e)
+                reposError = e.message
+            }
             loadingRepos = false
         }
     }
@@ -163,7 +190,8 @@ class GitHubViewModel @JvmOverloads constructor(
     fun uploadSecrets(repo: String, secrets: List<Pair<String, String>>, overwrite: Boolean = false) {
         val token = token ?: return
         val names = secrets.map { it.first }
-        viewModelScope.launch {
+        uploadJob?.cancel()
+        uploadJob = viewModelScope.launch {
             val written = mutableListOf<String>()
             var writing = false
             try {
@@ -177,10 +205,18 @@ class GitHubViewModel @JvmOverloads constructor(
                 }
                 upload = Upload.Uploading(repo, emptySet())
                 io {
-                    GitHubApi.putSecrets(token, repo, secrets, onWrite = { writing = true }) { name ->
+                    // The blocking loop doesn't notice cancellation, so it is checked before every write.
+                    val onWrite = {
+                        ensureActive()
+                        writing = true
+                    }
+                    GitHubApi.putSecrets(token, repo, secrets, onWrite) { name ->
                         written += name
-                        val current = upload
-                        if (current is Upload.Uploading) upload = current.copy(done = current.done + name)
+                        // On the main thread and only while not cancelled, so it can't undo a sign-out.
+                        launch {
+                            val current = upload
+                            if (current is Upload.Uploading) upload = current.copy(done = current.done + name)
+                        }
                     }
                 }
                 upload = Upload.Done(repo, names)
@@ -188,12 +224,15 @@ class GitHubViewModel @JvmOverloads constructor(
                 throw e
             } catch (e: Exception) {
                 val missing = if (writing) names - written.toSet() else emptyList()
+                if (e.isRejectedToken()) signOutRejected(e)
+                // Set after a sign-out too: it says which secrets were already written.
                 upload = Upload.Failed(e.message ?: e.toString(), written, missing)
             }
         }
     }
 
     fun dismissUpload() {
+        uploadJob?.cancel()
         upload = Upload.Idle
     }
 

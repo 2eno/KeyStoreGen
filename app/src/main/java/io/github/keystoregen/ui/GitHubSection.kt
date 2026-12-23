@@ -66,6 +66,15 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
     val repo = vm.repositoryPath
 
     if (gh.token == null) {
+        // After a rejected token: an interrupted upload reports what it wrote, otherwise just say why.
+        val failed = gh.upload as? Upload.Failed
+        if (failed != null) {
+            UploadStatus(failed, total = 4, onOpen = {})
+        } else {
+            gh.signOutReason?.let { Note(it, Icons.Outlined.ErrorOutline, warning = true) }
+        }
+        // Otherwise the repository picker would reappear after the next sign-in.
+        showPicker = false
         Body("Sign in to add all four secrets to a repository in one tap, confirmed with your fingerprint, face or screen lock. They are encrypted on the phone with the repository's public key, so only GitHub Actions can read them.")
         Button(onClick = { showSignIn = true }, modifier = Modifier.fillMaxWidth()) {
             Icon(Icons.Outlined.AccountCircle, null, Modifier.size(18.dp))
@@ -83,9 +92,14 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
             )
             TextButton(onClick = gh::signOut) { Text("Sign out") }
         }
-        RepoSelector(repo, onClick = { showPicker = true; if (gh.repos.isEmpty()) gh.loadRepos() })
-
         val upload = gh.upload
+        // Not while writing: picking another repository would cancel and leave this one half updated.
+        RepoSelector(
+            repo,
+            enabled = upload !is Upload.Uploading,
+            onClick = { showPicker = true; if (gh.repos.isEmpty()) gh.loadRepos() },
+        )
+
         val busy = upload is Upload.Checking || upload is Upload.Uploading
         val context = LocalContext.current
         var authStatus by remember { mutableStateOf(DeviceAuth.status(context)) }
@@ -168,9 +182,10 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
 }
 
 @Composable
-private fun RepoSelector(repo: String?, onClick: () -> Unit) {
+private fun RepoSelector(repo: String?, enabled: Boolean, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
+        enabled = enabled,
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         modifier = Modifier.fillMaxWidth(),
