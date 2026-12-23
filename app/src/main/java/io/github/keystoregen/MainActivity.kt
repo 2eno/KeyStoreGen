@@ -29,4 +29,11 @@ class MainActivity : FragmentActivity() {
             }
         }
     }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // Catch up on a clear whose alarm was lost (reboot, force stop). Not in onCreate: the clipboard
+        // is only readable with focus, and without reading it a newer clip would be wiped.
+        if (hasFocus) ClipboardClearScheduler.clearIfDue(this)
+    }
 }
