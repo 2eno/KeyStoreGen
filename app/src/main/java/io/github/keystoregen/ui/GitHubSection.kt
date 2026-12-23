@@ -211,8 +211,18 @@ private fun UploadStatus(upload: Upload, total: Int, onOpen: (String) -> Unit) {
                 }
             }
         }
-        is Upload.Failed -> Note(upload.message, Icons.Outlined.ErrorOutline, warning = true)
+        is Upload.Failed -> Note(failureNote(upload), Icons.Outlined.ErrorOutline, warning = true)
     }
+}
+
+internal fun failureNote(failed: Upload.Failed): String {
+    if (failed.missing.isEmpty()) return failed.message
+    return listOf(
+        failed.message,
+        "Written: ${failed.written.joinToString().ifEmpty { "none" }}",
+        "Not confirmed: ${failed.missing.joinToString()}",
+        "Retrying writes all ${failed.written.size + failed.missing.size} again.",
+    ).joinToString("\n")
 }
 
 @Composable

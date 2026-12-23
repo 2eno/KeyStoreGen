@@ -20,7 +20,16 @@ sealed interface Upload {
     data class ConfirmOverwrite(val repo: String, val existing: List<String>) : Upload
     data class Uploading(val repo: String, val done: Set<String>) : Upload
     data class Done(val repo: String, val names: List<String>) : Upload
-    data class Failed(val message: String) : Upload
+    /**
+     * [written] and [missing] are secret names, never values. Both are empty if no write was attempted.
+     * [missing] names got no success answer: one whose write was sent may still have been applied by
+     * GitHub, the ones after it were never sent.
+     */
+    data class Failed(
+        val message: String,
+        val written: List<String> = emptyList(),
+        val missing: List<String> = emptyList(),
+    ) : Upload
 }
 
 class GitHubViewModel @JvmOverloads constructor(
@@ -155,6 +164,8 @@ class GitHubViewModel @JvmOverloads constructor(
         val token = token ?: return
         val names = secrets.map { it.first }
         viewModelScope.launch {
+            val written = mutableListOf<String>()
+            var writing = false
             try {
                 if (!overwrite) {
                     upload = Upload.Checking
@@ -166,7 +177,8 @@ class GitHubViewModel @JvmOverloads constructor(
                 }
                 upload = Upload.Uploading(repo, emptySet())
                 io {
-                    GitHubApi.putSecrets(token, repo, secrets) { name ->
+                    GitHubApi.putSecrets(token, repo, secrets, onWrite = { writing = true }) { name ->
+                        written += name
                         val current = upload
                         if (current is Upload.Uploading) upload = current.copy(done = current.done + name)
                     }
@@ -175,7 +187,8 @@ class GitHubViewModel @JvmOverloads constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                upload = Upload.Failed(e.message ?: e.toString())
+                val missing = if (writing) names - written.toSet() else emptyList()
+                upload = Upload.Failed(e.message ?: e.toString(), written, missing)
             }
         }
     }
