@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import io.github.keystoregen.bitwarden.FakeHttpServer
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.job
@@ -329,5 +331,116 @@ class GitHubViewModelTest {
         vm.signInWithToken("ghp_NEW")
         waitFor("sign-in") { !vm.signingIn }
         assertNull(vm.signOutReason)
+    }
+
+    /** Signs out while the first page of a full (100 entries) listing is in flight. */
+    private fun signOutOnFirstPage(vm: GitHubViewModel, pathPrefix: String, page: String): List<String> {
+        val requests = CopyOnWriteArrayList<String>()
+        http.filter = {
+            if (!it.path.startsWith(pathPrefix)) null
+            else {
+                requests += it.path
+                vm.signOut()
+                200 to page
+            }
+        }
+        return requests
+    }
+
+    @Test
+    fun signOutDuringRepositoryListingRequestsNoFurtherPages() {
+        val vm = signedIn()
+        waitForIdle(vm)
+        val page = List(100) { """{"full_name":"o/r$it","permissions":{"push":true}}""" }.joinToString(",", "[", "]")
+        val requests = signOutOnFirstPage(vm, "/user/repos", page)
+
+        vm.loadRepos()
+        waitFor("sign-out") { vm.token == null }
+        waitForIdle(vm)
+
+        assertEquals(1, requests.size)
+    }
+
+    @Test
+    fun signOutDuringTheSecretCheckRequestsNoFurtherPages() {
+        val vm = signedIn()
+        waitForIdle(vm)
+        val page = List(100) { """{"name":"S$it"}""" }.joinToString(",", """{"secrets":[""", "]}")
+        val requests = signOutOnFirstPage(vm, "/repos/o/r/actions/secrets", page)
+
+        vm.uploadSecrets("o/r", listOf("A" to "value-of-A"))
+        waitFor("sign-out") { vm.token == null }
+        waitForIdle(vm)
+
+        assertEquals(1, requests.size)
+        assertEquals(Upload.Idle, vm.upload)
+    }
+
+    /** Runs [action] during the first of four secret writes and returns the names written. */
+    private fun uploadWithActionDuringFirstWrite(vm: GitHubViewModel, action: () -> Unit): List<String> {
+        val puts = CopyOnWriteArrayList<String>()
+        publicKeyRoute()
+        listOf("A", "B", "C", "D").forEach { name ->
+            http.route("/repos/o/r/actions/secrets/$name") {
+                if (name == "A") action()
+                puts += name
+                204 to ""
+            }
+        }
+        vm.uploadSecrets("o/r", listOf("A", "B", "C", "D").map { it to "value-of-$it" }, overwrite = true)
+        waitFor("upload") { vm.upload is Upload.Done }
+        waitForIdle(vm)
+        return puts.toList()
+    }
+
+    @Test
+    fun dismissingDuringAWriteDoesNotStopTheUpload() {
+        val vm = signedIn()
+
+        val puts = uploadWithActionDuringFirstWrite(vm) { vm.dismissUpload() }
+
+        assertEquals(listOf("A", "B", "C", "D"), puts)
+        assertFalse(vm.uploadIsForPreviousKey)
+    }
+
+    @Test
+    fun replacingTheKeyDuringAWriteFinishesTheUploadAndMarksItsReport() {
+        val vm = signedIn()
+
+        val puts = uploadWithActionDuringFirstWrite(vm) { vm.keyReplaced() }
+
+        assertEquals(listOf("A", "B", "C", "D"), puts)
+        assertTrue(vm.uploadIsForPreviousKey)
+        vm.dismissUpload()
+        assertEquals(Upload.Idle, vm.upload)
+        assertFalse(vm.uploadIsForPreviousKey)
+    }
+
+    @Test
+    fun replacingTheKeyAfterAnUploadClearsItsReport() {
+        val vm = signedIn()
+        uploadWithActionDuringFirstWrite(vm) {}
+
+        vm.keyReplaced()
+
+        assertEquals(Upload.Idle, vm.upload)
+        assertFalse(vm.uploadIsForPreviousKey)
+    }
+
+    @Test
+    fun startupCheckAnsweredAfterSignOutDoesNotSetTheLogin() {
+        store.token = "ghp_OLD"
+        val answer = CountDownLatch(1)
+        http.route("/user") {
+            answer.await(15, TimeUnit.SECONDS)
+            200 to """{"login":"octo"}"""
+        }
+        val vm = model()
+
+        vm.signOut()
+        answer.countDown()
+        waitForIdle(vm)
+
+        assertNull(vm.login)
     }
 }

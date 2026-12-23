@@ -69,6 +69,7 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
         // After a rejected token: an interrupted upload reports what it wrote, otherwise just say why.
         val failed = gh.upload as? Upload.Failed
         if (failed != null) {
+            PreviousKeyNote(gh)
             UploadStatus(failed, total = 4, onOpen = {})
         } else {
             gh.signOutReason?.let { Note(it, Icons.Outlined.ErrorOutline, warning = true) }
@@ -150,6 +151,7 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
             )
         }
         authError?.let { Note(it, Icons.Outlined.ErrorOutline, warning = true) }
+        PreviousKeyNote(gh)
         UploadStatus(upload, total = 4, onOpen = { actions.openUrl("https://github.com/$it/settings/secrets/actions") })
     }
 
@@ -179,6 +181,15 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
             dismissButton = { TextButton(onClick = gh::dismissUpload) { Text("Cancel") } },
         )
     }
+}
+
+@Composable
+private fun PreviousKeyNote(gh: GitHubViewModel) {
+    if (!gh.uploadIsForPreviousKey) return
+    Note(
+        "This upload is for the key you had before importing, not the one shown now.",
+        Icons.Outlined.ErrorOutline, warning = true,
+    )
 }
 
 @Composable

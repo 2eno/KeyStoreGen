@@ -79,10 +79,11 @@ object GitHubApi {
 
     fun user(token: String): String = JSONObject(request("GET", "/user", token)!!).getString("login")
 
-    /** Repositories the user can push to, most recently pushed first. */
-    fun repos(token: String, maxPages: Int = 10): List<Repo> {
+    /** Repositories the user can push to, most recently pushed first. [onPage] runs before each request. */
+    fun repos(token: String, maxPages: Int = 10, onPage: () -> Unit = {}): List<Repo> {
         val repos = mutableListOf<Repo>()
         for (page in 1..maxPages) {
+            onPage()
             val array = JSONArray(request("GET", "/user/repos?per_page=100&sort=pushed&page=$page", token)!!)
             for (i in 0 until array.length()) {
                 val repo = array.getJSONObject(i)
@@ -100,11 +101,12 @@ object GitHubApi {
         return repos
     }
 
-    /** Names of the repository's Actions secrets; values can never be read back. */
-    fun secretNames(token: String, repo: String): Set<String> {
+    /** Names of the repository's Actions secrets; values can never be read back. [onPage] runs before each request. */
+    fun secretNames(token: String, repo: String, onPage: () -> Unit = {}): Set<String> {
         val names = mutableSetOf<String>()
         var page = 1
         while (true) {
+            onPage()
             val json = JSONObject(request("GET", "/repos/$repo/actions/secrets?per_page=100&page=$page", token)!!)
             val secrets = json.getJSONArray("secrets")
             for (i in 0 until secrets.length()) names += secrets.getJSONObject(i).getString("name")

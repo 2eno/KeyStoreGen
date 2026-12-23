@@ -184,7 +184,7 @@ fun App(
                         imp.finish { keystore, prefix ->
                             vm.useKeystore(keystore, prefix)
                             bw.resetSave()
-                            gh.dismissUpload()
+                            gh.keyReplaced()
                             message("Imported ${keystore.alias}")
                         }
                     }

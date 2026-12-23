@@ -66,6 +66,9 @@ class GitHubViewModel @JvmOverloads constructor(
 
     var upload by mutableStateOf<Upload>(Upload.Idle)
         private set
+    /** The key was replaced while [upload] was writing, so its report is about the old one. */
+    var uploadIsForPreviousKey by mutableStateOf(false)
+        private set
 
     private var signInJob: Job? = null
     private var reposJob: Job? = null
@@ -76,7 +79,8 @@ class GitHubViewModel @JvmOverloads constructor(
             token = saved
             viewModelScope.launch {
                 runCatching { io { GitHubApi.user(saved) } }
-                    .onSuccess { login = it; loadRepos() }
+                    // Answered after a sign-out or a new sign-in: not about the current token.
+                    .onSuccess { if (token == saved) { login = it; loadRepos() } }
                     .onFailure { e ->
                         // A revoked token: forget it. Offline: keep it and try again later.
                         if (e.isRejectedToken() && token == saved) signOutRejected(e)
@@ -175,7 +179,7 @@ class GitHubViewModel @JvmOverloads constructor(
         reposJob?.cancel()
         reposJob = viewModelScope.launch {
             try {
-                repos = io { GitHubApi.repos(token) }
+                repos = io { GitHubApi.repos(token) { ensureActive() } }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -189,15 +193,18 @@ class GitHubViewModel @JvmOverloads constructor(
     /** Checks for secrets of the same names first, unless [overwrite] says that's settled. */
     fun uploadSecrets(repo: String, secrets: List<Pair<String, String>>, overwrite: Boolean = false) {
         val token = token ?: return
+        // A running write is never restarted or cancelled from here, see [dismissUpload].
+        if (upload is Upload.Uploading) return
         val names = secrets.map { it.first }
         uploadJob?.cancel()
+        uploadIsForPreviousKey = false
         uploadJob = viewModelScope.launch {
             val written = mutableListOf<String>()
             var writing = false
             try {
                 if (!overwrite) {
                     upload = Upload.Checking
-                    val existing = io { GitHubApi.secretNames(token, repo) }.let { have -> names.filter { name -> have.any { it.equals(name, ignoreCase = true) } } }
+                    val existing = io { GitHubApi.secretNames(token, repo) { ensureActive() } }.let { have -> names.filter { name -> have.any { it.equals(name, ignoreCase = true) } } }
                     if (existing.isNotEmpty()) {
                         upload = Upload.ConfirmOverwrite(repo, existing)
                         return@launch
@@ -231,9 +238,20 @@ class GitHubViewModel @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Drops the check or the report of the last upload. Once secrets are being written it does nothing:
+     * stopping halfway would leave the repository with a mix of old and new ones. Only [signOut] does that.
+     */
     fun dismissUpload() {
+        if (upload is Upload.Uploading) return
         uploadJob?.cancel()
         upload = Upload.Idle
+        uploadIsForPreviousKey = false
+    }
+
+    /** Another key took the place of the one [upload] is about. */
+    fun keyReplaced() {
+        if (upload is Upload.Uploading) uploadIsForPreviousKey = true else dismissUpload()
     }
 
     private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
