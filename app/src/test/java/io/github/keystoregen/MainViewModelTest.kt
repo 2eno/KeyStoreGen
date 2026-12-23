@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -66,5 +67,30 @@ class MainViewModelTest {
         assertEquals("", vm.password)
         assertEquals("", vm.filePassword)
         assertEquals("", vm.filePasswordConfirm)
+    }
+
+    @Test
+    fun closingNeedsNoConfirmationWithoutKeystore() {
+        assertEquals(false, MainViewModel().closingLosesKey)
+    }
+
+    @Test
+    fun closingWhileGeneratingLosesKey() {
+        // A queued dispatcher keeps the generation pending.
+        Dispatchers.setMain(StandardTestDispatcher())
+        val vm = MainViewModel()
+
+        vm.generate { throw it }
+
+        assertNull(vm.keystore)
+        assertTrue(vm.closingLosesKey)
+    }
+
+    @Test
+    fun closingWithKeystoreLosesKey() {
+        val vm = MainViewModel()
+        vm.useKeystore(KeystoreGenerator.generate("a", "x".repeat(KeystoreGenerator.MIN_PASSWORD_LENGTH), Subject("a"), 1, KeyType.EC_P256), null)
+
+        assertTrue(vm.closingLosesKey)
     }
 }

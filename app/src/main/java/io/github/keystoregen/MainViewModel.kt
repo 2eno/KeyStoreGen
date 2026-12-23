@@ -49,6 +49,9 @@ class MainViewModel : ViewModel() {
     var exporting by mutableStateOf(false)
         private set
 
+    /** A held or pending key dies with the activity. Saving or uploading doesn't clear this. */
+    val closingLosesKey get() = keystore != null || generating
+
     val secretNames get() = SecretNames(secretPrefix.trim())
     val years get() = validityYears.toIntOrNull()
 
