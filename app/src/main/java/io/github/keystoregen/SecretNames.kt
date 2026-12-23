@@ -31,12 +31,37 @@ fun SigningKeystore.secrets(names: SecretNames) = listOf(
 
 object Snippets {
     /** signing.properties for local builds; the path is relative to the app/ module. */
-    fun signingProperties(keystore: SigningKeystore, names: SecretNames) = """
-        |${names.password}=${keystore.password}
-        |${names.alias}=${keystore.alias}
-        |${names.aliasPassword}=${keystore.keyPassword}
-        |KEYSTORE_FILE=../${keystore.alias}.jks
+    fun signingProperties(keystore: SigningKeystore, names: SecretNames) =
+        properties(keystore.alias, names, escape(keystore.password), escape(keystore.keyPassword))
+
+    /** [signingProperties] as shown on screen, with both passwords masked. */
+    fun signingPropertiesPreview(keystore: SigningKeystore, names: SecretNames) =
+        properties(keystore.alias, names, MASK, MASK)
+
+    private const val MASK = "••••••••"
+
+    /** [password] and [keyPassword] are inserted as they are. */
+    private fun properties(alias: String, names: SecretNames, password: String, keyPassword: String) = """
+        |${names.password}=$password
+        |${names.alias}=${escape(alias)}
+        |${names.aliasPassword}=$keyPassword
+        |KEYSTORE_FILE=${escape("../$alias.jks")}
         |""".trimMargin()
+
+    /**
+     * Escapes a value for java.util.Properties.load(InputStream), which reads ISO-8859-1,
+     * treats backslashes as escapes and skips whitespace in front of a value.
+     */
+    private fun escape(value: String) = buildString {
+        value.forEachIndexed { i, c ->
+            when {
+                c == '\\' -> append("\\\\")
+                c == ' ' && i == 0 -> append("\\ ")
+                c in ' '..'~' -> append(c)
+                else -> append("\\u").append(c.code.toString(16).padStart(4, '0'))
+            }
+        }
+    }
 
     fun keytool(alias: String, years: Int, keyType: KeyType): String {
         val algorithm = when (keyType) {
