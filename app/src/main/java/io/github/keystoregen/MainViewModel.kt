@@ -33,6 +33,13 @@ private fun parseRepository(input: String): String? {
     return "$owner/$name"
 }
 
+/** A save was asked for, but the key is gone: it only lives as long as the app process. */
+class KeystoreLostException(fileLeftBehind: Boolean = false) : IllegalStateException(
+    "Nothing was saved. The signing key is no longer in memory, most likely because Android closed " +
+        "the app in the meantime. Create or import the key again, then save it." +
+        if (fileLeftBehind) " The file you picked is still there, but it does not hold this key." else ""
+)
+
 /**
  * Holds the form and the generated key. The key lives only in memory: it survives
  * rotation, but is gone once the app process ends, unless the user saved it.
@@ -154,7 +161,7 @@ class MainViewModel : ViewModel() {
     }
 
     fun exportBitwarden(onDone: (Result<ByteArray>) -> Unit) {
-        val keystore = keystore ?: return
+        val keystore = keystore ?: return onDone(Result.failure(KeystoreLostException()))
         val password = filePassword
         val itemName = bitwardenItemName(keystore)
         val names = secretNames

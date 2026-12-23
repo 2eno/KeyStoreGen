@@ -1,8 +1,10 @@
 package io.github.keystoregen.ui
 
+import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
@@ -86,27 +88,17 @@ fun App(
         }
     }
 
-    fun write(uri: Uri?, bytes: ByteArray, done: String) {
-        if (uri == null) return
-        runCatching {
-            context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) }
-        }.onSuccess { message(done) }.onFailure { error = it }
-    }
+    val saver = SaveHandler(vm, ContentFiles(context.contentResolver), ::message) { error = it }
 
-    val keystoreSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        vm.keystore?.let { write(uri, it.bytes, "Keystore saved") }
-    }
-    val propertiesSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        vm.keystore?.let { write(uri, io.github.keystoregen.Snippets.signingProperties(it, vm.secretNames).toByteArray(), "signing.properties saved") }
-    }
-    val bitwardenSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) {
-            message("Encrypting…")
-            vm.exportBitwarden { result ->
-                result.onSuccess { write(uri, it, "Bitwarden export saved") }.onFailure { error = it }
-            }
-        }
-    }
+    val keystoreSaver = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream"), saver::saveKeystore,
+    )
+    val propertiesSaver = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"), saver::saveSigningProperties,
+    )
+    val bitwardenSaver = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"), saver::saveBitwarden,
+    )
 
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -239,6 +231,12 @@ fun App(
             confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } },
         )
     }
+}
+
+private class ContentFiles(private val resolver: ContentResolver) : SaveFiles<Uri> {
+    override fun write(uri: Uri, bytes: ByteArray) = resolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) }
+    override fun isEmpty(uri: Uri) = resolver.openInputStream(uri)!!.use { it.read() == -1 }
+    override fun delete(uri: Uri) = DocumentsContract.deleteDocument(resolver, uri)
 }
 
 private const val MAX_IMPORT_BYTES = 5 * 1024 * 1024
