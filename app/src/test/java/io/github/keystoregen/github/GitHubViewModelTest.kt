@@ -182,4 +182,17 @@ class GitHubViewModelTest {
         assertEquals(listOf("C", "D"), failed.missing)
         assertFalse(failed.toString().contains("value-of-"))
     }
+
+    @Test
+    fun publicKeyFailureListsNoSecretsBecauseNothingWasSent() {
+        val vm = signedIn()
+        http.route("/repos/o/r/actions/secrets/public-key") { 403 to """{"message":"nope"}""" }
+
+        vm.uploadSecrets("o/r", listOf("A" to "value-of-A", "B" to "value-of-B"), overwrite = true)
+        waitFor("upload") { vm.upload is Upload.Failed }
+
+        val failed = vm.upload as Upload.Failed
+        assertTrue(failed.written.isEmpty())
+        assertTrue(failed.missing.isEmpty())
+    }
 }

@@ -113,8 +113,17 @@ object GitHubApi {
         }
     }
 
-    /** Creates or replaces Actions secrets, each sealed to the repository's public key. */
-    fun putSecrets(token: String, repo: String, secrets: List<Pair<String, String>>, onEach: (String) -> Unit = {}) {
+    /**
+     * Creates or replaces Actions secrets, each sealed to the repository's public key.
+     * [onWrite] runs before each write request is sent, [onEach] after it succeeded.
+     */
+    fun putSecrets(
+        token: String,
+        repo: String,
+        secrets: List<Pair<String, String>>,
+        onWrite: () -> Unit = {},
+        onEach: (String) -> Unit = {},
+    ) {
         val key = JSONObject(request("GET", "/repos/$repo/actions/secrets/public-key", token)!!)
         val keyId = key.getString("key_id")
         val publicKey = Base64.getDecoder().decode(key.getString("key"))
@@ -123,6 +132,7 @@ object GitHubApi {
             val body = JSONObject()
                 .put("encrypted_value", Base64.getEncoder().encodeToString(sealed))
                 .put("key_id", keyId)
+            onWrite()
             request("PUT", "/repos/$repo/actions/secrets/$name", token, body.toString())
             onEach(name)
         }

@@ -22,7 +22,8 @@ sealed interface Upload {
     data class Done(val repo: String, val names: List<String>) : Upload
     /**
      * [written] and [missing] are secret names, never values. Both are empty if no write was attempted.
-     * A [missing] write got no success answer, so GitHub may still have applied it.
+     * [missing] names got no success answer: one whose write was sent may still have been applied by
+     * GitHub, the ones after it were never sent.
      */
     data class Failed(
         val message: String,
@@ -175,9 +176,8 @@ class GitHubViewModel @JvmOverloads constructor(
                     }
                 }
                 upload = Upload.Uploading(repo, emptySet())
-                writing = true
                 io {
-                    GitHubApi.putSecrets(token, repo, secrets) { name ->
+                    GitHubApi.putSecrets(token, repo, secrets, onWrite = { writing = true }) { name ->
                         written += name
                         val current = upload
                         if (current is Upload.Uploading) upload = current.copy(done = current.done + name)
