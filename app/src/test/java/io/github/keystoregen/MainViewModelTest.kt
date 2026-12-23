@@ -93,4 +93,12 @@ class MainViewModelTest {
 
         assertTrue(vm.closingLosesKey)
     }
+
+    @Test
+    fun exportWithoutKeystoreReportsFailure() {
+        var done: Result<ByteArray>? = null
+        MainViewModel().exportBitwarden { done = it }
+
+        assertTrue(done?.isFailure == true)
+    }
 }
