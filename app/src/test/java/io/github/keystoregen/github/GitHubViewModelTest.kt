@@ -21,7 +21,7 @@ import org.junit.Test
 class GitHubViewModelTest {
     private class MemoryStore(var token: String? = null) : TokenStorage {
         override fun load() = token
-        override fun save(token: String) { this.token = token }
+        override fun save(token: String): Boolean { this.token = token; return true }
         override fun clear() { token = null }
     }
 
@@ -235,5 +235,77 @@ class GitHubViewModelTest {
 
         assertEquals(Upload.ConfirmOverwrite("o/r", listOf("wear_KEYSTORE")), vm.upload)
         assertEquals(listOf("GET"), methods)
+    }
+
+    private class FakeBlobStorage : TokenBlobStorage {
+        var value: String? = null
+        var failPut = false
+        override fun get() = value
+        override fun put(value: String): Boolean {
+            if (!failPut) this.value = value
+            return !failPut
+        }
+        override fun remove() { value = null }
+    }
+
+    private object PlainCipher : TokenCipher {
+        override fun encrypt(plain: ByteArray) = plain
+        override fun decrypt(data: ByteArray) = data
+        override fun resetKey() = Unit
+        override fun deleteLegacyKey() = Unit
+        override fun isKeyOutdated() = false
+    }
+
+    private val blobs = FakeBlobStorage()
+
+    /** Uses the real [TokenStore], so a failed write shows up the way it does in the app. */
+    private fun modelWithTokenStore(): GitHubViewModel {
+        http.route("/user") { 200 to """{"login":"octo"}""" }
+        http.route("/user/repos") { 200 to "[]" }
+        return GitHubViewModel(Application(), TokenStore(blobs, PlainCipher))
+    }
+
+    private fun GitHubViewModel.signInAndWait(token: String) {
+        signInWithToken(token)
+        waitFor("sign-in") { !signingIn && !loadingRepos }
+    }
+
+    @Test
+    fun savedSignInShowsNoWarning() {
+        val vm = modelWithTokenStore()
+        vm.signInAndWait("new")
+        assertEquals("new", vm.token)
+        assertFalse(vm.signInNotSaved)
+
+        val restarted = modelWithTokenStore()
+        assertEquals("new", restarted.token)
+        waitFor("restart") { restarted.login != null && !restarted.loadingRepos }
+    }
+
+    @Test
+    fun unsavedSignInWorksButWarns() {
+        val vm = modelWithTokenStore()
+        vm.signInAndWait("old")
+        blobs.failPut = true
+        vm.signInAndWait("new")
+        assertEquals("new", vm.token)
+        assertEquals("octo", vm.login)
+        assertNull(vm.signInError)
+        assertTrue(vm.signInNotSaved)
+        assertNull("after a restart nobody is signed in", modelWithTokenStore().token)
+    }
+
+    @Test
+    fun warningGoesAwayOnSignOutAndOnSavedSignIn() {
+        val vm = modelWithTokenStore()
+        blobs.failPut = true
+        vm.signInAndWait("a")
+        vm.signOut()
+        assertFalse(vm.signInNotSaved)
+        vm.signInAndWait("b")
+        assertTrue(vm.signInNotSaved)
+        blobs.failPut = false
+        vm.signInAndWait("c")
+        assertFalse(vm.signInNotSaved)
     }
 }
