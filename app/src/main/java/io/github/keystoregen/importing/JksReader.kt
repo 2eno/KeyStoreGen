@@ -148,15 +148,17 @@ internal class DerReader(private val bytes: ByteArray, private var pos: Int = 0,
     private fun element(expectedTag: Int): IntRange {
         require(pos < end && (bytes[pos].toInt() and 0xFF) == expectedTag) { "Malformed key data" }
         pos++
+        require(pos < end) { "Malformed key data" }
         var length = bytes[pos++].toInt() and 0xFF
         if (length and 0x80 != 0) {
             val count = length and 0x7F
+            require(count <= 4 && count <= end - pos) { "Malformed key data" }
             length = 0
             repeat(count) { length = (length shl 8) or (bytes[pos++].toInt() and 0xFF) }
         }
+        require(length >= 0 && length <= end - pos) { "Malformed key data" }
         val start = pos
         pos += length
-        require(pos <= end) { "Malformed key data" }
         return start until pos
     }
 

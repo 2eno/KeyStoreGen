@@ -9,7 +9,9 @@ import java.io.DataOutputStream
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.cert.Certificate
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -85,15 +87,54 @@ class JksReaderTest {
     @Test
     fun rejectsUnknownVersion() = assertRejected(sign(body(3) { writeInt(0) }), "version 3")
 
+    private fun der(tag: Int, content: ByteArray) = byteArrayOf(tag.toByte(), content.size.toByte()) + content
+
+    /** OID 1.3.6.1.4.1.42.2.17.1.1, Sun's KeyProtector. */
+    private val keyProtectorOid = byteArrayOf(0x2B, 6, 1, 4, 1, 0x2A, 2, 0x11, 1, 1)
+
+    private fun assertKeyRejected(protectedKey: ByteArray, message: String) {
+        try {
+            JksReader.privateKey(JksReader.Entry("a", protectedKey, emptyList()), "x")
+            fail("expected IllegalArgumentException")
+        } catch (e: IllegalArgumentException) {
+            assertEquals(message, e.message)
+        }
+    }
+
     @Test
     fun rejectsTooShortProtectedKey() {
-        val entry = JksReader.Entry("a", byteArrayOf(0x30, 0x00), emptyList())
-        try {
-            JksReader.privateKey(entry, "x")
-            fail("expected exception")
-        } catch (e: IllegalArgumentException) {
-            // Malformed DER is reported as IllegalArgumentException too.
+        val info = der(0x30, der(0x30, der(0x06, keyProtectorOid)) + der(0x04, ByteArray(39)))
+        assertKeyRejected(info, "Corrupt JKS keystore: protected key too short")
+    }
+
+    @Test
+    fun rejectsDerWithMissingOrImpossibleLength() {
+        listOf(
+            byteArrayOf(0x30), // no length byte
+            byteArrayOf(0x30, 0x82.toByte(), 1), // length bytes cut off
+            byteArrayOf(0x30, 0x84.toByte(), -1, -1, -1, -1), // negative length
+            byteArrayOf(0x30, 0x84.toByte(), 0x7F, -1, -1, -1), // length overflows the position
+        ).forEach { assertKeyRejected(it, "Malformed key data") }
+    }
+
+    /** The JDK's own JKS writer protects the key, independently of [JksReader]. */
+    @Test
+    fun recoversPrivateKeyWrittenByTheJdk() {
+        val source = KeyStore.getInstance("PKCS12").apply {
+            load(ByteArrayInputStream(KeystoreGenerator.generate("upload", pass, Subject("Test"), 25, KeyType.EC_P256).bytes), pass.toCharArray())
         }
+        val key = source.getKey("upload", pass.toCharArray())
+        val bytes = ByteArrayOutputStream().also { out ->
+            KeyStore.getInstance("JKS").apply {
+                load(null, null)
+                setKeyEntry("upload", key, "key-pass".toCharArray(), source.getCertificateChain("upload"))
+            }.store(out, pass.toCharArray())
+        }.toByteArray()
+
+        val entry = JksReader.read(bytes, pass).single()
+
+        assertArrayEquals(key.encoded, JksReader.privateKey(entry, "key-pass").encoded)
+        assertThrows(WrongPasswordException::class.java) { JksReader.privateKey(entry, "wrong") }
     }
 
     @Test
