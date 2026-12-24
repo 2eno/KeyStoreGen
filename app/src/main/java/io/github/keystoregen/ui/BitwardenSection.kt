@@ -72,7 +72,8 @@ fun BitwardenVault(vm: MainViewModel, bw: BitwardenViewModel, keystore: SigningK
             )
             TextButton(onClick = bw::signOut) { Text("Sign out") }
         }
-        val saving = bw.save is VaultSave.Saving
+        val save = bw.saveFor(keystore)
+        val saving = save is VaultSave.Saving
         Button(
             onClick = { bw.saveKeystore(keystore, itemName, vm.secretNames) },
             enabled = !saving && vm.prefixError == null,
@@ -87,7 +88,10 @@ fun BitwardenVault(vm: MainViewModel, bw: BitwardenViewModel, keystore: SigningK
             Text("Save to Bitwarden")
         }
         Body("As “$itemName”")
-        when (val save = bw.save) {
+        if (saving && bw.isForPreviousKey(keystore)) {
+            Note("Still saving your previous key, not the current one.", Icons.Outlined.ErrorOutline, warning = true)
+        }
+        when (save) {
             VaultSave.Idle, VaultSave.Saving -> Unit
             is VaultSave.Saved -> Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -109,7 +113,8 @@ fun BitwardenVault(vm: MainViewModel, bw: BitwardenViewModel, keystore: SigningK
                     }
                 }
             }
-            is VaultSave.Failed -> Note(save.message, Icons.Outlined.ErrorOutline, warning = true)
+            is VaultSave.Failed -> Note(
+                if (save.previousKey) "Saving your previous key failed: ${save.message}" else save.message, Icons.Outlined.ErrorOutline, warning = true)
         }
     }
 

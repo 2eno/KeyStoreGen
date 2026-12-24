@@ -180,10 +180,7 @@ fun App(
                 actions = actions,
                 imp = imp,
                 onGenerate = {
-                    val generate = {
-                        bw.resetSave()
-                        vm.generate { error = it }
-                    }
+                    val generate = { vm.generate { error = it } }
                     if (vm.keystore != null) pendingReplace = generate else generate()
                 },
                 onPickImport = {
@@ -193,8 +190,6 @@ fun App(
                     val import = {
                         imp.finish { keystore, prefix ->
                             vm.useKeystore(keystore, prefix)
-                            bw.resetSave()
-                            gh.dismissUpload()
                             message("Imported ${keystore.alias}")
                         }
                     }

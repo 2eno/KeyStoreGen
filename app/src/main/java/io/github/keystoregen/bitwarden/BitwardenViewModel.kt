@@ -21,7 +21,7 @@ sealed interface VaultSave {
     data object Idle : VaultSave
     data object Saving : VaultSave
     data class Saved(val itemName: String) : VaultSave
-    data class Failed(val message: String) : VaultSave
+    data class Failed(val message: String, val previousKey: Boolean = false) : VaultSave
 }
 
 /**
@@ -50,7 +50,7 @@ class BitwardenViewModel(app: Application) : AndroidViewModel(app) {
     var code by mutableStateOf("")
 
     var session by mutableStateOf<BitwardenSession?>(null)
-        private set
+        internal set
     var busy by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -58,8 +58,8 @@ class BitwardenViewModel(app: Application) : AndroidViewModel(app) {
     var info by mutableStateOf<String?>(null)
         private set
 
-    var save by mutableStateOf<VaultSave>(VaultSave.Idle)
-        private set
+    /** The last save's state, together with the key it was started for. */
+    private var keyedSave by mutableStateOf<Pair<SigningKeystore?, VaultSave>>(null to VaultSave.Idle)
 
     val canSignIn get() = !busy && email.contains('@') && masterPassword.isNotEmpty() &&
         (!useApiKey || (clientId.isNotBlank() && clientSecret.isNotBlank())) &&
@@ -131,15 +131,15 @@ class BitwardenViewModel(app: Application) : AndroidViewModel(app) {
 
     fun signOut() {
         session = null
-        save = VaultSave.Idle
+        keyedSave = null to VaultSave.Idle
         masterPassword = ""
     }
 
     fun saveKeystore(keystore: SigningKeystore, itemName: String, names: SecretNames) {
         val session = session ?: return
-        save = VaultSave.Saving
+        keyedSave = keystore to VaultSave.Saving
         viewModelScope.launch {
-            save = try {
+            keyedSave = keystore to try {
                 io { BitwardenApi.saveKeystore(session, keystore, itemName, names) }
                 VaultSave.Saved(itemName)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -151,9 +151,21 @@ class BitwardenViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun resetSave() {
-        save = VaultSave.Idle
+    /**
+     * What to show while [keystore] is the current key. A replaced key's save is never reported as a
+     * success; it stays visible while it runs, and if it failed.
+     */
+    fun saveFor(keystore: SigningKeystore): VaultSave {
+        val state = keyedSave.second
+        return when {
+            !isForPreviousKey(keystore) -> state
+            state is VaultSave.Saving -> state
+            state is VaultSave.Failed -> state.copy(previousKey = true)
+            else -> VaultSave.Idle
+        }
     }
+
+    fun isForPreviousKey(keystore: SigningKeystore): Boolean = keyedSave.first.let { it != null && it !== keystore }
 
     private fun work(block: suspend () -> Unit) {
         busy = true
