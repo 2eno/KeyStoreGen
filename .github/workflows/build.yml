@@ -7,26 +7,31 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Read-only by default; only the release job below may write.
 permissions:
-  contents: write
+  contents: read
 
+# Actions are pinned to commit SHAs (tags can be moved); Dependabot keeps them current.
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      name: ${{ steps.version.outputs.name }}
+      stable: ${{ steps.version.outputs.stable }}
     env:
       # Only used to decide what to do; the values reach Gradle in the build step.
       HAS_KEY: ${{ secrets.KEYSTORE != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - uses: gradle/actions/wrapper-validation@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
 
       - name: Version
         id: version
@@ -97,10 +102,29 @@ jobs:
       - name: Rename APK
         run: cp app/build/outputs/apk/release/app-release.apk "KeyStoreGen-${{ steps.version.outputs.name }}.apk"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: KeyStoreGen-${{ steps.version.outputs.name }}
           path: KeyStoreGen-*.apk
+
+      # The decoded keystore is plaintext; do not leave it on the runner.
+      - name: Delete decoded keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+  release:
+    needs: build
+    # Never on pull requests: their ref is neither a tag nor main.
+    if: startsWith(github.ref, 'refs/tags/v') || (github.ref == 'refs/heads/main' && github.event_name == 'push')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      HAS_KEY: ${{ secrets.KEYSTORE != '' }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: KeyStoreGen-${{ needs.build.outputs.name }}
 
       - name: Release notes
         if: startsWith(github.ref, 'refs/tags/v')
@@ -109,24 +133,21 @@ jobs:
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: KeyStoreGen-*.apk
           body_path: notes.md
           generate_release_notes: true
-          prerelease: ${{ steps.version.outputs.stable != 'true' }}
+          prerelease: ${{ needs.build.outputs.stable != 'true' }}
 
       # Nightly builds are only published once they're signed with the real key.
       - name: Publish nightly build
         if: github.ref == 'refs/heads/main' && github.event_name == 'push' && env.HAS_KEY == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          # There is no checkout in this job, so tell gh which repository to use.
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release delete nightly --yes --cleanup-tag || true
           gh release create nightly KeyStoreGen-*.apk --prerelease --target "$GITHUB_SHA" \
             --title "Nightly Build" --notes "Latest build of main ($GITHUB_SHA)."
-
-      # The decoded keystore is plaintext; do not leave it on the runner.
-      - name: Delete decoded keystore
-        if: always()
-        run: rm -f "$RUNNER_TEMP/release.jks"

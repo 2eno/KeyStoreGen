@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # Covers the version catalog (gradle/libs.versions.toml).
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+
+  # Updates the pinned commit SHAs and their version comments.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
