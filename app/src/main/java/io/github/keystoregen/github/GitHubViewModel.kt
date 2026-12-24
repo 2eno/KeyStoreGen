@@ -83,7 +83,7 @@ class GitHubViewModel @JvmOverloads constructor(
                     .onSuccess { if (token == saved) { login = it; loadRepos() } }
                     .onFailure { e ->
                         // A revoked token: forget it. Offline: keep it and try again later.
-                        if (e.isRejectedToken() && token == saved) signOutRejected(e)
+                        if (e.isRejectedToken()) signOutRejected(saved, e)
                     }
             }
         }
@@ -168,7 +168,9 @@ class GitHubViewModel @JvmOverloads constructor(
 
     private fun Throwable.isRejectedToken() = (this as? GitHubException)?.status == 401
 
-    private fun signOutRejected(cause: Throwable) {
+    /** Does nothing if [rejected] is no longer the current token: a newer sign-in stays valid. */
+    private fun signOutRejected(rejected: String, cause: Throwable) {
+        if (token != rejected) return
         signOut()
         signOutReason = cause.message
     }
@@ -184,7 +186,9 @@ class GitHubViewModel @JvmOverloads constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (e.isRejectedToken()) return@launch signOutRejected(e)
+                // A request that fails after cancellation throws its own error, not a CancellationException.
+                ensureActive()
+                if (e.isRejectedToken()) return@launch signOutRejected(token, e)
                 reposError = e.message
             }
             loadingRepos = false
@@ -231,9 +235,11 @@ class GitHubViewModel @JvmOverloads constructor(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // As in [loadRepos]: after a sign-out this failure is no longer reported.
+                ensureActive()
                 val missing = if (writing) names - written.toSet() else emptyList()
                 val previousKey = uploadIsForPreviousKey
-                if (e.isRejectedToken()) signOutRejected(e)
+                if (e.isRejectedToken()) signOutRejected(token, e)
                 // The report outlives that sign-out, so its note has to as well.
                 uploadIsForPreviousKey = previousKey
                 // Set after a sign-out too: it says which secrets were already written.

@@ -6,9 +6,12 @@ import io.github.keystoregen.bitwarden.FakeHttpServer
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.job
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -490,5 +493,121 @@ class GitHubViewModelTest {
         waitForIdle(vm)
 
         assertNull(vm.login)
+    }
+
+    /**
+     * Resumes on a main thread of its own, like Android. The unconfined dispatcher checks for cancellation
+     * once more when it resumes and so hides a request that fails after its job was cancelled.
+     */
+    private fun withMainThread(test: () -> Unit) {
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use {
+            Dispatchers.setMain(it)
+            test()
+        }
+    }
+
+    /** Signs out during the first secret write, which is then answered with an error [status]. */
+    private fun signOutDuringWriteAnsweredWith(status: Int) = withMainThread {
+        val vm = signedIn()
+        publicKeyRoute()
+        val puts = CopyOnWriteArrayList<String>()
+        listOf("A", "B").forEach { name ->
+            http.route("/repos/o/r/actions/secrets/$name") {
+                puts += name
+                vm.signOut()
+                status to """{"message":"boom"}"""
+            }
+        }
+
+        vm.uploadSecrets("o/r", listOf("A" to "value-of-A", "B" to "value-of-B"), overwrite = true)
+        waitFor("first write") { puts.isNotEmpty() }
+        waitForIdle(vm)
+
+        assertEquals(listOf("A"), puts.toList())
+        assertEquals(Upload.Idle, vm.upload)
+        assertNull(vm.signOutReason)
+    }
+
+    @Test
+    fun writeFailingAfterSignOutLeavesNoReport() = signOutDuringWriteAnsweredWith(500)
+
+    @Test
+    fun writeRejectedAfterSignOutLeavesNoReportOrReason() = signOutDuringWriteAnsweredWith(401)
+
+    /** Starts a request with [start], replaces the session while it is in flight, then rejects the old token. */
+    private fun rejectOldTokenAfterNewSignIn(pathPrefix: String, start: (GitHubViewModel) -> Unit) = withMainThread {
+        val vm = signedIn()
+        waitForIdle(vm)
+        val oldRequest = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        http.filter = {
+            if (it.path.startsWith(pathPrefix) && oldRequest.count > 0L) {
+                oldRequest.countDown()
+                answer.await(15, TimeUnit.SECONDS)
+                401 to """{"message":"Bad credentials"}"""
+            } else if (it.path.startsWith("/user/repos")) {
+                // The new session's listing; the "/user" route would match it first.
+                200 to "[]"
+            } else null
+        }
+        start(vm)
+        assertTrue(oldRequest.await(15, TimeUnit.SECONDS))
+
+        vm.signOut()
+        vm.signInWithToken("ghp_NEW")
+        waitFor("new sign-in") { vm.token == "ghp_NEW" && !vm.signingIn }
+        answer.countDown()
+        waitForIdle(vm)
+
+        assertEquals("ghp_NEW", vm.token)
+        assertEquals("ghp_NEW", store.token)
+        assertEquals("octo", vm.login)
+        assertNull(vm.signOutReason)
+        assertNull(vm.reposError)
+        assertEquals(Upload.Idle, vm.upload)
+    }
+
+    @Test
+    fun oldListingRejectedAfterANewSignInKeepsTheNewSession() =
+        rejectOldTokenAfterNewSignIn("/user/repos") { it.loadRepos() }
+
+    @Test
+    fun oldUploadRejectedAfterANewSignInKeepsTheNewSession() =
+        rejectOldTokenAfterNewSignIn("/repos/o/r/actions/secrets") {
+            it.uploadSecrets("o/r", listOf("A" to "value-of-A"))
+        }
+
+    @Test
+    fun supersededListingThatFailsDoesNotTouchTheRunningOne() = withMainThread {
+        val vm = signedIn()
+        waitForIdle(vm)
+        val arrived = List(2) { CountDownLatch(1) }
+        val answer = List(2) { CountDownLatch(1) }
+        val requests = AtomicInteger()
+        http.filter = {
+            if (!it.path.startsWith("/user/repos")) null
+            else {
+                val n = requests.getAndIncrement()
+                arrived[n].countDown()
+                answer[n].await(15, TimeUnit.SECONDS)
+                if (n == 0) 500 to """{"message":"boom"}""" else 200 to "[]"
+            }
+        }
+        val jobs = { vm.viewModelScope.coroutineContext.job.children.count() }
+
+        vm.loadRepos()
+        assertTrue(arrived[0].await(15, TimeUnit.SECONDS))
+        vm.loadRepos()
+        assertTrue(arrived[1].await(15, TimeUnit.SECONDS))
+        answer[0].countDown()
+        waitFor("end of the first listing") { jobs() == 1 }
+
+        assertNull(vm.reposError)
+        assertTrue(vm.loadingRepos)
+
+        answer[1].countDown()
+        waitForIdle(vm)
+        assertNull(vm.reposError)
+        assertFalse(vm.loadingRepos)
     }
 }
