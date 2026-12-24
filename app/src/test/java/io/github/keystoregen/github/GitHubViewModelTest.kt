@@ -55,7 +55,8 @@ class GitHubViewModelTest {
     private fun signedIn(): GitHubViewModel {
         http.route("/user") { 200 to """{"login":"octo"}""" }
         http.route("/user/repos") { 200 to "[]" }
-        return model().also { it.signInWithToken("  ghp_TOKEN  ") ; waitFor("sign-in") { !it.signingIn } }
+        // Signing in also starts loading the repos; let that request finish so tests don't record it.
+        return model().also { it.signInWithToken("  ghp_TOKEN  ") ; waitFor("sign-in") { !it.signingIn && !it.loadingRepos } }
     }
 
     @Test
