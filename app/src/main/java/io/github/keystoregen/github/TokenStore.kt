@@ -20,7 +20,8 @@ import javax.crypto.spec.GCMParameterSpec
 /** Where the GitHub token lives between app starts. */
 interface TokenStorage {
     fun load(): String?
-    fun save(token: String)
+    /** Returns false if the token could not be stored, so it is gone after a restart. */
+    fun save(token: String): Boolean
     fun clear()
 }
 
@@ -83,23 +84,28 @@ class TokenStore(private val storage: TokenBlobStorage, private val cipher: Toke
         }
     }
 
-    override fun save(token: String) {
-        val plain = token.toByteArray()
-        val sealed = try {
-            cipher.encrypt(plain)
-        } catch (e: Exception) {
-            // Locked device or unknown/transient error: keep whatever is stored, don't save now.
-            if (!e.isPermanent()) return
-            // Permanently broken key: delete it, make a new one and retry once; else drop the token.
-            storage.remove()
+    /**
+     * Returns false if the token could not be stored, so it is gone after a restart. The previous
+     * token is removed even then: it has been replaced and must not come back on a later [load].
+     */
+    override fun save(token: String): Boolean {
+        val sealed = seal(token.toByteArray())
+        if (sealed != null && storage.put(encode(sealed))) return true
+        storage.remove()
+        return false
+    }
+
+    private fun seal(plain: ByteArray): ByteArray? = try {
+        cipher.encrypt(plain)
+    } catch (e: Exception) {
+        if (e.isPermanent()) {
+            // Permanently broken key: delete it, make a new one and retry once.
             cipher.resetKey()
-            try {
-                cipher.encrypt(plain)
-            } catch (_: Exception) {
-                return
-            }
+            runCatching { cipher.encrypt(plain) }.getOrNull()
+        } else {
+            // Locked device or unknown/transient error: the key is still good, keep it.
+            null
         }
-        storage.put(encode(sealed))
     }
 
     override fun clear() = storage.remove()
@@ -109,15 +115,14 @@ class TokenStore(private val storage: TokenBlobStorage, private val cipher: Toke
 
 /**
  * True only for errors that will never go away: key invalidated/unrecoverable, tampered or
- * malformed data. A locked device (UserNotAuthenticatedException, possibly wrapped as cause of an
- * InvalidKeyException/KeyStoreException) is temporary and wins over everything else in the chain.
+ * malformed data. A locked device is temporary and wins over everything else in the chain.
  *
- * Trade-off: an InvalidKeyException without that cause counts as permanent. A device that reports a
- * temporary state this way costs the user one new sign-in; keeping an unusable blob would be worse.
+ * Trade-off: any other InvalidKeyException counts as permanent. A device that reports a temporary
+ * state this way costs the user one new sign-in; keeping an unusable blob would be worse.
  */
 internal fun Throwable.isPermanent(): Boolean {
     val chain = generateSequence(this) { it.cause }.take(8).toList()
-    if (chain.any { it is UserNotAuthenticatedException }) return false
+    if (chain.any { it.isDeviceLocked() }) return false
     return chain.any {
         it is KeyPermanentlyInvalidatedException || it is UnrecoverableKeyException ||
             it is AEADBadTagException || it is IllegalArgumentException ||
@@ -125,6 +130,18 @@ internal fun Throwable.isPermanent(): Boolean {
             it is InvalidKeyException
     }
 }
+
+/**
+ * Since Android 12, Keystore reports a locked device as KM_ERROR_DEVICE_LOCKED, which the framework
+ * doesn't map to UserNotAuthenticatedException but wraps as an InvalidKeyException caused by
+ * android.security.KeyStoreException. getKey() wraps ResponseCode.LOCKED in an
+ * UnrecoverableKeyException the same way. That class is only public from API 33, so match its
+ * message; AOSP uses these fixed English texts from Android 10 on (13+ appends details).
+ */
+private fun Throwable.isDeviceLocked() = this is UserNotAuthenticatedException ||
+    LOCKED_MESSAGES.any { message.orEmpty().startsWith(it) }
+
+private val LOCKED_MESSAGES = listOf("Device locked", "User authentication required")
 
 /**
  * Returns the first attempt that works, one attempt per existing key. If all fail, a temporary error

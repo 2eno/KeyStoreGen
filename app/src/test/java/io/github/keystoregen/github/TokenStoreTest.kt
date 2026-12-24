@@ -3,6 +3,7 @@ package io.github.keystoregen.github
 import android.security.keystore.UserNotAuthenticatedException
 import java.security.InvalidKeyException
 import java.security.KeyStoreException
+import java.security.UnrecoverableKeyException
 import java.util.Base64
 import javax.crypto.AEADBadTagException
 import org.junit.Assert.assertEquals
@@ -66,7 +67,7 @@ class TokenStoreTest {
 
     @Test fun roundTrip() {
         val store = TokenStore(MemStorage(), FakeCipher())
-        store.save("ghp_abc")
+        assertTrue(store.save("ghp_abc"))
         assertEquals("ghp_abc", store.load())
     }
 
@@ -82,7 +83,7 @@ class TokenStoreTest {
         cipher.broken = true
         assertNull(store.load())
         assertNull(storage.value)
-        store.save("new") // key still broken -> reset and retry
+        assertTrue(store.save("new")) // key still broken -> reset and retry
         assertEquals(1, cipher.resets)
         assertEquals("new", store.load())
     }
@@ -102,7 +103,7 @@ class TokenStoreTest {
             override fun deleteLegacyKey() {}
         }
         val storage = MemStorage().apply { value = "x" }
-        TokenStore(storage, cipher).save("t")
+        assertFalse(TokenStore(storage, cipher).save("t"))
         assertNull(storage.value)
     }
 
@@ -118,6 +119,15 @@ class TokenStoreTest {
             UserNotAuthenticatedException(),
             InvalidKeyException("locked", UserNotAuthenticatedException()),
             KeyStoreException("locked", UserNotAuthenticatedException()),
+            // Android 12+: no UserNotAuthenticatedException, only android.security.KeyStoreException
+            // (its constructor is hidden, hence plain Exceptions with its messages here).
+            InvalidKeyException("Keystore operation failed", Exception("Device locked")),
+            InvalidKeyException(
+                "Keystore operation failed",
+                Exception("Device locked (internal Keystore code: -72 message: device is locked.)"),
+            ),
+            UnrecoverableKeyException("Failed to obtain information about key")
+                .apply { initCause(Exception("User authentication required")) },
         )
         for (e in locked) {
             val cipher = FakeCipher()
@@ -130,26 +140,45 @@ class TokenStoreTest {
         }
     }
 
-    @Test fun lockedDeviceKeepsTokenOnSave() {
-        val cipher = FakeCipher()
-        val (store, storage) = savedStore(cipher)
-        val before = storage.value
-        cipher.failure = InvalidKeyException("locked", UserNotAuthenticatedException())
-        store.save("new")
-        assertEquals(before, storage.value)
-        assertEquals(0, cipher.resets)
+    @Test fun lockedDeviceOnSaveDropsOldTokenButKeepsKey() {
+        val locked = listOf(
+            InvalidKeyException("locked", UserNotAuthenticatedException()),
+            InvalidKeyException("Keystore operation failed", Exception("Device locked")),
+        )
+        for (e in locked) {
+            val cipher = FakeCipher()
+            val (store, storage) = savedStore(cipher)
+            cipher.failure = e
+            assertFalse(store.save("new"))
+            assertNull(storage.value)
+            assertEquals("key must survive: $e", 0, cipher.resets)
+        }
     }
 
-    @Test fun transientKeystoreErrorKeepsTokenAndKey() {
+    // Any other cause still counts as a broken key, so save() can replace it.
+    @Test fun invalidKeyWithOtherKeystoreCauseIsPermanent() {
+        assertTrue(InvalidKeyException("Keystore operation failed", Exception("Invalid key blob")).isPermanent())
+    }
+
+    @Test fun failedWriteOnSaveIsReportedAndDropsOldToken() {
+        val (store, storage) = savedStore(FakeCipher())
+        storage.failPut = true
+        assertFalse(store.save("new"))
+        assertNull(store.load())
+    }
+
+    @Test fun transientKeystoreErrorKeepsTokenOnLoadButNotOnSave() {
         val cipher = FakeCipher()
         val (store, storage) = savedStore(cipher)
         cipher.failure = KeyStoreException("busy")
         assertNull(store.load())
         assertNotNull(storage.value)
-        store.save("new")
+        assertFalse(store.save("new"))
         assertEquals(0, cipher.resets)
         cipher.failure = null
-        assertEquals("tok", store.load())
+        assertNull("the replaced token must not come back", store.load())
+        assertTrue(store.save("new"))
+        assertEquals("new", store.load())
     }
 
     @Test fun tamperedDataIsDropped() {
