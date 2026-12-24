@@ -34,6 +34,18 @@ class MainViewModelTest {
     }
 
     @Test
+    fun repositoryErrorOnlyForUnparsableInput() {
+        val vm = MainViewModel()
+        assertNull(vm.repositoryError)
+        vm.repository = "  "
+        assertNull(vm.repositoryError)
+        vm.repository = "https://gitlab.com/me/app"
+        assertEquals("Not a GitHub repository", vm.repositoryError)
+        vm.repository = "me/app"
+        assertNull(vm.repositoryError)
+    }
+
+    @Test
     fun secretPrefixes() {
         assertEquals("KEYSTORE_ALIAS_PASSWORD", SecretNames().aliasPassword)
         assertEquals("WEAR_KEYSTORE", SecretNames("WEAR_").keystore)

@@ -276,6 +276,7 @@ private fun SecretsCard(vm: MainViewModel, gh: GitHubViewModel, actions: Actions
             Field(
                 vm.repository, { vm.repository = it }, "Repository (optional)",
                 supporting = "owner/name or a GitHub URL, to open its secrets page",
+                error = vm.repositoryError,
             )
         }
         vm.repositoryPath?.let { path ->
