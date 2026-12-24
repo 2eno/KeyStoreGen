@@ -97,9 +97,16 @@ object BitwardenExport {
                     .withMemoryAsKB(requireNotNull(memoryMiB) { "Argon2id needs a memory size" } * 1024)
                     .withParallelism(requireNotNull(parallelism) { "Argon2id needs a parallelism" })
                     .build()
-                ByteArray(32).also {
-                    org.bouncycastle.crypto.generators.Argon2BytesGenerator().apply { init(params) }
-                        .generateBytes(password.toByteArray(), it)
+                try {
+                    ByteArray(32).also { argon2(params, password.toByteArray(), it) }
+                } catch (e: OutOfMemoryError) {
+                    // An Error would get past the callers' error handling and crash the app, losing an unsaved key.
+                    throw IllegalArgumentException(
+                        "Argon2id with $memoryMiB MiB of memory is too much for this device. " +
+                            "In your Bitwarden security settings, lower the KDF memory or switch to PBKDF2, then try again. " +
+                            "To import a keystore, you can also use a plain or PBKDF2-protected export.",
+                        e,
+                    )
                 }
             }
             else -> throw IllegalArgumentException("Unknown Bitwarden KDF $type")
@@ -113,6 +120,14 @@ object BitwardenExport {
             const val MIN_ARGON2_MEMORY_MIB = 8
             const val MAX_ARGON2_MEMORY_MIB = 1024
             const val MAX_ARGON2_PARALLELISM = 16
+
+            /** Fills the last argument with the hash; replaceable so tests can make the allocation fail. */
+            @Volatile
+            internal var argon2: (org.bouncycastle.crypto.params.Argon2Parameters, ByteArray, ByteArray) -> Unit =
+                { params, password, out ->
+                    org.bouncycastle.crypto.generators.Argon2BytesGenerator().apply { init(params) }
+                        .generateBytes(password, out)
+                }
         }
     }
 

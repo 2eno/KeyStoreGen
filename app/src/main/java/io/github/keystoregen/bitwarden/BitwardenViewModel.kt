@@ -28,7 +28,11 @@ sealed interface VaultSave {
  * Bitwarden sign-in and saving. The unlocked session lives in memory only and is gone
  * with the app; only the server, email and this device's id are remembered.
  */
-class BitwardenViewModel(app: Application) : AndroidViewModel(app) {
+class BitwardenViewModel @JvmOverloads constructor(
+    app: Application,
+    /** Replaces the server picked by [region]; for tests. */
+    private val serverOverride: BitwardenServer? = null,
+) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("bitwarden", 0)
 
     /** Stable per install, so Bitwarden doesn't treat every login as a new device. */
@@ -66,7 +70,7 @@ class BitwardenViewModel(app: Application) : AndroidViewModel(app) {
         (region != Region.SELF_HOSTED || selfHostedUrl.isNotBlank()) &&
         (challenge == null || code.isNotBlank())
 
-    private fun server(): BitwardenServer = when (region) {
+    private fun server(): BitwardenServer = serverOverride ?: when (region) {
         Region.US -> BitwardenServer.US
         Region.EU -> BitwardenServer.EU
         Region.SELF_HOSTED -> BitwardenServer.selfHosted(selfHostedUrl)
