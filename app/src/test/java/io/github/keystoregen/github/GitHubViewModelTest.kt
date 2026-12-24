@@ -428,6 +428,54 @@ class GitHubViewModelTest {
     }
 
     @Test
+    fun signingOutAfterTheKeyWasReplacedDuringAWriteClearsTheNote() {
+        val vm = signedIn()
+        uploadWithActionDuringFirstWrite(vm) { vm.keyReplaced() }
+
+        vm.signOut()
+
+        assertFalse(vm.uploadIsForPreviousKey)
+    }
+
+    @Test
+    fun signingOutDuringAWriteAfterTheKeyWasReplacedClearsTheNote() {
+        val vm = signedIn()
+        publicKeyRoute()
+        val written = CountDownLatch(1)
+        http.route("/repos/o/r/actions/secrets/A") {
+            vm.keyReplaced()
+            vm.signOut()
+            written.countDown()
+            204 to ""
+        }
+
+        vm.uploadSecrets("o/r", listOf("A" to "value-of-A", "B" to "value-of-B"), overwrite = true)
+        assertTrue(written.await(15, TimeUnit.SECONDS))
+        waitForIdle(vm)
+
+        assertEquals(Upload.Idle, vm.upload)
+        assertFalse(vm.uploadIsForPreviousKey)
+    }
+
+    @Test
+    fun rejectedTokenDuringAWriteAfterTheKeyWasReplacedKeepsTheNoteOnTheReport() {
+        val vm = signedIn()
+        publicKeyRoute()
+        http.route("/repos/o/r/actions/secrets/A") {
+            vm.keyReplaced()
+            204 to ""
+        }
+        http.route("/repos/o/r/actions/secrets/B") { 401 to """{"message":"Bad credentials"}""" }
+
+        vm.uploadSecrets("o/r", listOf("A" to "value-of-A", "B" to "value-of-B"), overwrite = true)
+        waitFor("sign-out") { vm.token == null }
+        waitForIdle(vm)
+
+        assertTrue(vm.upload is Upload.Failed)
+        assertTrue(vm.uploadIsForPreviousKey)
+    }
+
+    @Test
     fun startupCheckAnsweredAfterSignOutDoesNotSetTheLogin() {
         store.token = "ghp_OLD"
         val answer = CountDownLatch(1)

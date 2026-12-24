@@ -162,6 +162,7 @@ class GitHubViewModel @JvmOverloads constructor(
         loadingRepos = false
         reposError = null
         upload = Upload.Idle
+        uploadIsForPreviousKey = false
         signOutReason = null
     }
 
@@ -231,7 +232,10 @@ class GitHubViewModel @JvmOverloads constructor(
                 throw e
             } catch (e: Exception) {
                 val missing = if (writing) names - written.toSet() else emptyList()
+                val previousKey = uploadIsForPreviousKey
                 if (e.isRejectedToken()) signOutRejected(e)
+                // The report outlives that sign-out, so its note has to as well.
+                uploadIsForPreviousKey = previousKey
                 // Set after a sign-out too: it says which secrets were already written.
                 upload = Upload.Failed(e.message ?: e.toString(), written, missing)
             }

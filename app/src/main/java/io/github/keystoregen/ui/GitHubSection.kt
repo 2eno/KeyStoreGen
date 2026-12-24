@@ -94,7 +94,7 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
             TextButton(onClick = gh::signOut) { Text("Sign out") }
         }
         val upload = gh.upload
-        // Not while writing: picking another repository would cancel and leave this one half updated.
+        // Not while writing: the running upload's progress and report are about this repository.
         RepoSelector(
             repo,
             enabled = upload !is Upload.Uploading,
