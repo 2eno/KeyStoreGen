@@ -17,7 +17,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class JksReaderTest {
-    private val pass = "store-pass"
+    private val pass = "store-password"
     private val cert: Certificate = KeystoreGenerator.generate("upload", pass, Subject("Test"), 25, KeyType.EC_P256).let {
         KeyStore.getInstance("PKCS12").apply { load(ByteArrayInputStream(it.bytes), pass.toCharArray()) }.getCertificate("upload")
     }
