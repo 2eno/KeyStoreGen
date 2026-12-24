@@ -1,5 +1,6 @@
 package io.github.keystoregen.importing
 
+import io.github.keystoregen.BitwardenExport.Kdf
 import io.github.keystoregen.KeyType
 import io.github.keystoregen.KeystoreGenerator
 import io.github.keystoregen.SigningKeystore
@@ -153,6 +154,28 @@ class ImportViewModelTest {
         settle()
         assertEquals("This isn't a Bitwarden JSON export", vm.error)
         assertFalse(vm.hasKeystore)
+        assertTrue(vm.items.isEmpty())
+    }
+
+    @Test
+    fun argon2OutOfMemoryDuringImportShowsAnError() {
+        val export = """{"encrypted":true,"passwordProtected":true,"salt":"c2FsdA==","kdfType":1,""" +
+            """"kdfIterations":3,"kdfMemory":1024,"kdfParallelism":4,""" +
+            """"encKeyValidation_DO_NOT_EDIT":"unused","data":"unused"}"""
+        val real = Kdf.argon2
+        Kdf.argon2 = { _, _, _ -> throw OutOfMemoryError("Java heap space") }
+        try {
+            vm.selectSource(ImportSource.BITWARDEN)
+            vm.fileLoaded("export.json", export.toByteArray())
+            vm.filePassword = "a long file password"
+            vm.readBitwarden()
+            settle()
+        } finally {
+            Kdf.argon2 = real
+        }
+        assertTrue(vm.error.orEmpty(), vm.error.orEmpty().contains("1024 MiB"))
+        // Nothing was read, and the password prompt stays for another export or attempt.
+        assertTrue(vm.needsFilePassword)
         assertTrue(vm.items.isEmpty())
     }
 
