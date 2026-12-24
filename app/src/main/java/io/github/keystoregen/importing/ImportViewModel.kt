@@ -7,7 +7,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.keystoregen.SigningKeystore
 import java.util.Base64
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -18,7 +21,10 @@ enum class ImportSource(val label: String) { FILE("Keystore file"), BITWARDEN("B
  * export (as this app writes them), or pasted as base64, e.g. copied from a Bitwarden note.
  * Unlocking goes in two steps: the keystore password lists the keys, the key password opens one.
  */
-class ImportViewModel : ViewModel() {
+class ImportViewModel(
+    /** Where the slow decryption runs; tests replace it to hold a job pending. */
+    private val background: CoroutineDispatcher = Dispatchers.Default,
+) : ViewModel() {
     var source by mutableStateOf(ImportSource.FILE)
         private set
 
@@ -50,6 +56,8 @@ class ImportViewModel : ViewModel() {
     var detectedPrefix by mutableStateOf<String?>(null)
         private set
 
+    /** The latest decryption. Cancelled when the input changes, so its result is never applied. */
+    private var job: Job? = null
     var busy by mutableStateOf(false)
         private set
     var error by mutableStateOf<String?>(null)
@@ -65,6 +73,17 @@ class ImportViewModel : ViewModel() {
     }
 
     fun reset() {
+        cancelWork()
+        clear()
+    }
+
+    private fun cancelWork() {
+        job?.cancel()
+        job = null
+        busy = false
+    }
+
+    private fun clear() {
         fileName = null
         bitwardenJson = null
         needsFilePassword = false
@@ -108,15 +127,21 @@ class ImportViewModel : ViewModel() {
         val password = filePassword.takeIf { needsFilePassword }
         work {
             // Argon2id and 600,000 rounds of PBKDF2 both take a moment.
-            val found = withContext(Dispatchers.Default) { BitwardenImport.read(json, password) }
+            val found = withContext(background) { BitwardenImport.read(json, password) }
             needsFilePassword = false
             filePassword = ""
             items = found
-            if (found.size == 1) selectItem(found.single())
+            if (found.size == 1) openItem(found.single())
         }
     }
 
     fun selectItem(item: BitwardenKeystore) {
+        cancelWork()
+        openItem(item)
+    }
+
+    /** [selectItem] without cancelling, for use from inside the running job. */
+    private fun openItem(item: BitwardenKeystore) {
         clearKeystore()
         selectedItem = item
         bytes = item.bytes
@@ -129,6 +154,7 @@ class ImportViewModel : ViewModel() {
     }
 
     fun usePasted() {
+        cancelWork()
         val text = pasted.filterNot(Char::isWhitespace)
         val decoded = runCatching { Base64.getDecoder().decode(text) }.getOrNull()
         if (decoded == null || decoded.isEmpty()) {
@@ -154,7 +180,7 @@ class ImportViewModel : ViewModel() {
         val content = bytes ?: return
         val password = storePassword
         work {
-            val found = withContext(Dispatchers.Default) { KeystoreLoader.entries(content, password) }
+            val found = withContext(background) { KeystoreLoader.entries(content, password) }
             entries = found
             alias = found.firstOrNull { it.alias == preferredAlias }?.alias ?: found.first().alias
         }
@@ -167,10 +193,11 @@ class ImportViewModel : ViewModel() {
         val store = storePassword
         val key = if (separateKeyPassword) keyPassword else store
         work {
-            val keystore = withContext(Dispatchers.Default) { KeystoreLoader.open(content, store, alias, key) }
+            val keystore = withContext(background) { KeystoreLoader.open(content, store, alias, key) }
             val prefix = detectedPrefix
             // The caller owns the keystore now; don't keep a second copy of it and its passwords here.
-            reset()
+            // Not reset(): that would cancel this very job.
+            clear()
             onDone(keystore, prefix)
         }
     }
@@ -178,7 +205,8 @@ class ImportViewModel : ViewModel() {
     private fun work(block: suspend () -> Unit) {
         busy = true
         error = null
-        viewModelScope.launch {
+        // Lazy, so that [job] is set before the block can get to its end.
+        val started = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 block()
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -190,8 +218,11 @@ class ImportViewModel : ViewModel() {
                 }
                 if (e is WrongPasswordException && e.message == "Wrong key password") separateKeyPassword = true
             } finally {
-                busy = false
+                // A cancelled or superseded job leaves the flag to whoever replaced it.
+                if (job === coroutineContext[Job]) busy = false
             }
         }
+        job = started
+        started.start()
     }
 }
