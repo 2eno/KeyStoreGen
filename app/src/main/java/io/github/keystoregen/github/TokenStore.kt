@@ -29,8 +29,11 @@ interface TokenCipher {
     fun encrypt(plain: ByteArray): ByteArray
     fun decrypt(data: ByteArray): ByteArray
 
-    /** Deletes the key so the next [encrypt] creates a fresh one. */
+    /** Deletes all keys so the next [encrypt] creates a fresh one. */
     fun resetKey()
+
+    /** Deletes only the key of older app versions; the current one stays. */
+    fun deleteLegacyKey()
 
     /** True if the existing key lacks the current hardening (keys made by older app versions). */
     fun isKeyOutdated(): Boolean
@@ -39,7 +42,8 @@ interface TokenCipher {
 /** Where the encrypted token is kept. */
 interface TokenBlobStorage {
     fun get(): String?
-    fun put(value: String)
+    /** Returns true once the value is durably written. */
+    fun put(value: String): Boolean
     fun remove()
 }
 
@@ -67,11 +71,16 @@ class TokenStore(private val storage: TokenBlobStorage, private val cipher: Toke
             return null
         }
         // Keys from older app versions lack setUnlockedDeviceRequired: re-encrypt under a new key.
-        if (runCatching { cipher.isKeyOutdated() }.getOrDefault(false)) {
-            cipher.resetKey()
-            save(token)
-        }
+        if (runCatching { cipher.isKeyOutdated() }.getOrDefault(false)) migrate(token)
         return token
+    }
+
+    // The old key is deleted only after the new blob is on disk. On any failure the old blob and key
+    // stay, and the next load() tries again.
+    private fun migrate(token: String) {
+        runCatching {
+            if (storage.put(encode(cipher.encrypt(token.toByteArray())))) cipher.deleteLegacyKey()
+        }
     }
 
     override fun save(token: String) {
@@ -90,17 +99,21 @@ class TokenStore(private val storage: TokenBlobStorage, private val cipher: Toke
                 return
             }
         }
-        storage.put(Base64.getEncoder().encodeToString(sealed))
+        storage.put(encode(sealed))
     }
 
     override fun clear() = storage.remove()
 
+    private fun encode(data: ByteArray) = Base64.getEncoder().encodeToString(data)
 }
 
 /**
  * True only for errors that will never go away: key invalidated/unrecoverable, tampered or
  * malformed data. A locked device (UserNotAuthenticatedException, possibly wrapped as cause of an
  * InvalidKeyException/KeyStoreException) is temporary and wins over everything else in the chain.
+ *
+ * Trade-off: an InvalidKeyException without that cause counts as permanent. A device that reports a
+ * temporary state this way costs the user one new sign-in; keeping an unusable blob would be worse.
  */
 internal fun Throwable.isPermanent(): Boolean {
     val chain = generateSequence(this) { it.cause }.take(8).toList()
@@ -113,27 +126,56 @@ internal fun Throwable.isPermanent(): Boolean {
     }
 }
 
+/**
+ * Returns the first attempt that works, one attempt per existing key. If all fail, a temporary error
+ * is preferred over a permanent one, so the token isn't dropped while one key might still read it.
+ */
+internal fun <T> firstSuccessful(attempts: List<() -> T>): T {
+    val errors = attempts.map { attempt ->
+        try {
+            return attempt()
+        } catch (e: Exception) {
+            e
+        }
+    }
+    throw errors.firstOrNull { !it.isPermanent() } ?: errors.lastOrNull()
+        ?: UnrecoverableKeyException("no token key")
+}
+
 private class PrefsTokenBlobStorage(private val prefs: SharedPreferences) : TokenBlobStorage {
     override fun get() = prefs.getString(TOKEN, null)
-    override fun put(value: String) = prefs.edit { putString(TOKEN, value) }
+    // commit(), not apply(): the legacy key is deleted right after this write.
+    override fun put(value: String) = prefs.edit().putString(TOKEN, value).commit()
     override fun remove() = prefs.edit { remove(TOKEN) }
 }
 
-private class KeystoreTokenCipher : TokenCipher {
+internal class KeystoreTokenCipher : TokenCipher {
     override fun encrypt(plain: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
         return cipher.iv + cipher.doFinal(plain)
     }
 
+    // The blob doesn't say which key sealed it; both can exist until migration has finished.
     override fun decrypt(data: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, data, 0, IV_BYTES))
-        return cipher.doFinal(data, IV_BYTES, data.size - IV_BYTES)
+        val keyStore = keyStore()
+        return firstSuccessful(
+            listOf(ALIAS, LEGACY_ALIAS).filter { keyStore.containsAlias(it) }.map { alias ->
+                {
+                    val cipher = Cipher.getInstance(TRANSFORMATION)
+                    cipher.init(Cipher.DECRYPT_MODE, keyStore.getKey(alias, null), GCMParameterSpec(128, data, 0, IV_BYTES))
+                    cipher.doFinal(data, IV_BYTES, data.size - IV_BYTES)
+                }
+            },
+        )
     }
 
     override fun resetKey() {
         runCatching { keyStore().run { deleteEntry(ALIAS); deleteEntry(LEGACY_ALIAS) } }
+    }
+
+    override fun deleteLegacyKey() {
+        runCatching { keyStore().deleteEntry(LEGACY_ALIAS) }
     }
 
     // KeyInfo can't tell whether an existing key has setUnlockedDeviceRequired, so keys from
@@ -143,7 +185,7 @@ private class KeystoreTokenCipher : TokenCipher {
     private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
     private fun key(): SecretKey {
-        ((keyStore().getKey(LEGACY_ALIAS, null) ?: keyStore().getKey(ALIAS, null)) as SecretKey?)?.let { return it }
+        (keyStore().getKey(ALIAS, null) as SecretKey?)?.let { return it }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
             init(tokenKeySpec())
             generateKey()

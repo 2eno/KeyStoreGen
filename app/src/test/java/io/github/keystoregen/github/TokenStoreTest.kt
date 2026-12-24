@@ -3,34 +3,65 @@ package io.github.keystoregen.github
 import android.security.keystore.UserNotAuthenticatedException
 import java.security.InvalidKeyException
 import java.security.KeyStoreException
+import java.util.Base64
+import javax.crypto.AEADBadTagException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TokenStoreTest {
     private class MemStorage : TokenBlobStorage {
         var value: String? = null
         override fun get() = value
-        override fun put(value: String) { this.value = value }
+        var failPut = false
+        override fun put(value: String): Boolean {
+            if (failPut) return false
+            this.value = value
+            return true
+        }
         override fun remove() { value = null }
     }
 
-    /** Fake cipher: "encrypts" by reversing; a broken key throws until resetKey(). */
-    private class FakeCipher(var broken: Boolean = false, var failure: Exception? = null, var outdated: Boolean = false) : TokenCipher {
+    /**
+     * Fake cipher: a blob is the key id followed by the reversed bytes, so deleting a key really makes
+     * its blobs unreadable. Id 0 is the legacy key. A broken key throws until resetKey().
+     */
+    private class FakeCipher(var broken: Boolean = false, var failure: Exception? = null) : TokenCipher {
+        var encryptFailure: Exception? = null
+        var legacyKey = false
+        var currentKey: Byte? = null
         var resets = 0
-        override fun isKeyOutdated() = outdated
+        private var generation: Byte = 0
+
+        override fun isKeyOutdated() = legacyKey
         override fun encrypt(plain: ByteArray): ByteArray {
-            failure?.let { throw it }
+            (encryptFailure ?: failure)?.let { throw it }
             if (broken) throw InvalidKeyException("invalidated")
-            return plain.reversedArray()
+            val id = currentKey ?: (++generation).also { currentKey = it }
+            return byteArrayOf(id) + plain.reversedArray()
         }
         override fun decrypt(data: ByteArray): ByteArray {
             failure?.let { throw it }
             if (broken) throw InvalidKeyException("invalidated")
-            return data.reversedArray()
+            val known = if (data[0] == LEGACY) legacyKey else data[0] == currentKey
+            if (!known) throw AEADBadTagException()
+            return data.copyOfRange(1, data.size).reversedArray()
         }
-        override fun resetKey() { resets++; broken = false; outdated = false }
+        override fun resetKey() { resets++; broken = false; legacyKey = false; currentKey = null }
+        override fun deleteLegacyKey() { legacyKey = false }
+    }
+
+    /** A token as an older app version left it: encrypted with the legacy key. */
+    private fun legacyStore(): Triple<TokenStore, MemStorage, FakeCipher> {
+        val cipher = FakeCipher().apply { legacyKey = true }
+        val blob = byteArrayOf(LEGACY) + "tok".toByteArray().reversedArray()
+        val storage = MemStorage().apply { value = Base64.getEncoder().encodeToString(blob) }
+        return Triple(TokenStore(storage, cipher), storage, cipher)
     }
 
     @Test fun roundTrip() {
@@ -68,6 +99,7 @@ class TokenStoreTest {
             override fun decrypt(data: ByteArray): ByteArray = throw InvalidKeyException()
             override fun resetKey() {}
             override fun isKeyOutdated() = false
+            override fun deleteLegacyKey() {}
         }
         val storage = MemStorage().apply { value = "x" }
         TokenStore(storage, cipher).save("t")
@@ -123,18 +155,87 @@ class TokenStoreTest {
     @Test fun tamperedDataIsDropped() {
         val cipher = FakeCipher()
         val (store, storage) = savedStore(cipher)
-        cipher.failure = javax.crypto.AEADBadTagException()
+        cipher.failure = AEADBadTagException()
         assertNull(store.load())
         assertNull(storage.value)
     }
 
     @Test fun outdatedKeyIsMigratedWithoutLosingToken() {
+        val (store, storage, cipher) = legacyStore()
+        val before = storage.value
+        assertEquals("tok", store.load())
+        assertFalse(cipher.legacyKey)
+        assertNotEquals(before, storage.value)
+        assertEquals("tok", store.load())
+    }
+
+    @Test fun failedEncryptDuringMigrationKeepsBlobReadable() {
+        val failures = listOf(
+            UserNotAuthenticatedException(), // device locked in between
+            KeyStoreException("busy"),
+            InvalidKeyException("new key unusable"),
+        )
+        for (e in failures) {
+            val (store, storage, cipher) = legacyStore()
+            val before = storage.value
+            cipher.encryptFailure = e
+            assertEquals("tok", store.load())
+            assertEquals("blob must survive: $e", before, storage.value)
+            assertTrue("legacy key must survive: $e", cipher.legacyKey)
+            assertEquals("tok", store.load())
+            cipher.encryptFailure = null
+            assertEquals("tok", store.load()) // migration is retried
+            assertFalse(cipher.legacyKey)
+        }
+    }
+
+    @Test fun failedWriteDuringMigrationKeepsLegacyKey() {
+        val (store, storage, cipher) = legacyStore()
+        storage.failPut = true
+        assertEquals("tok", store.load())
+        assertTrue(cipher.legacyKey)
+        assertEquals("tok", store.load())
+    }
+
+    // Accepted trade-off: an InvalidKeyException without a locked-device cause counts as permanent.
+    // If a device reports a temporary state that way, the token is dropped and the user signs in again.
+    @Test fun bareInvalidKeyExceptionDropsToken() {
         val cipher = FakeCipher()
         val (store, storage) = savedStore(cipher)
-        cipher.outdated = true
-        assertEquals("tok", store.load())
-        assertEquals(1, cipher.resets)
-        assertEquals("tok", store.load())
-        assertNotNull(storage.value)
+        cipher.failure = InvalidKeyException("maybe temporary")
+        assertNull(store.load())
+        assertNull(storage.value)
+    }
+
+    @Test fun missingKeyMakesLoadNullAndSaveWorksAgain() {
+        val cipher = FakeCipher()
+        val (store, storage) = savedStore(cipher)
+        cipher.currentKey = null
+        assertNull(store.load())
+        assertNull(storage.value)
+        store.save("new")
+        assertEquals("new", store.load())
+    }
+
+    @Test fun secondKeyIsTriedWhenFirstDoesNotMatch() {
+        val result = firstSuccessful(listOf({ throw AEADBadTagException() }, { "ok" }))
+        assertEquals("ok", result)
+    }
+
+    @Test fun temporaryErrorWinsOverPermanentOneAcrossKeys() {
+        val busy = KeyStoreException("busy")
+        val attempts = listOf<() -> String>({ throw busy }, { throw AEADBadTagException() })
+        for (order in listOf(attempts, attempts.reversed())) {
+            assertSame(busy, runCatching { firstSuccessful(order) }.exceptionOrNull())
+        }
+    }
+
+    @Test fun noKeyAtAllIsPermanent() {
+        val e = runCatching { firstSuccessful(emptyList<() -> String>()) }.exceptionOrNull()
+        assertTrue(e!!.isPermanent())
+    }
+
+    private companion object {
+        const val LEGACY: Byte = 0
     }
 }
