@@ -68,13 +68,21 @@ object Snippets {
             KeyType.EC_P256 -> "-keyalg EC -groupname secp256r1"
             else -> "-keyalg RSA -keysize ${keyType.name.removePrefix("RSA_")}"
         }
-        return "keytool -genkeypair -v -keystore $alias.jks -alias $alias \\\n  $algorithm -validity ${years * 365}"
+        return "keytool -genkeypair -v -keystore ${shellQuote("$alias.jks")} -alias ${shellQuote(alias)} \\\n  $algorithm -validity ${years * 365}"
     }
 
-    fun base64Commands(alias: String) = """
-        |base64 -w0 $alias.jks > keystore.txt      # Linux
-        |base64 -i $alias.jks -o keystore.txt      # macOS
-        |""".trimMargin()
+    fun base64Commands(alias: String): String {
+        val file = shellQuote("$alias.jks")
+        // Not trimMargin: a line break in the alias must not let it strip parts of the file name.
+        return "base64 -w0 $file > keystore.txt      # Linux\n" +
+            "base64 -i $file -o keystore.txt      # macOS\n"
+    }
+
+    /** One literal POSIX shell word; an imported alias can hold spaces or shell metacharacters. */
+    private fun shellQuote(value: String) =
+        if (SHELL_SAFE.matches(value)) value else "'${value.replace("'", "'\\''")}'"
+
+    private val SHELL_SAFE = Regex("[A-Za-z0-9._-]*")
 
     fun gradle(names: SecretNames) = """
         |// app/build.gradle.kts

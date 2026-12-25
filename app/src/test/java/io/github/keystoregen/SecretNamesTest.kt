@@ -1,5 +1,6 @@
 package io.github.keystoregen
 
+import java.nio.file.Files
 import java.util.Base64
 import java.util.Properties
 import org.junit.Assert.assertEquals
@@ -253,6 +254,56 @@ class SecretNamesTest {
                 "base64 -i my-alias.jks -o keystore.txt      # macOS\n",
             b,
         )
+    }
+
+    // ─── Shell quoting ──────────────────────────────────────────────────
+
+    /**
+     * Runs [script] in a real POSIX shell, with [command] replaced by a function that records
+     * its arguments, and returns them per call.
+     */
+    private fun shellArguments(command: String, script: String): List<List<String>> {
+        val dir = Files.createTempDirectory("snippet").toFile()
+        try {
+            val stub = "$command() { { printf '%s\\0' \"$@\"; printf '\\001'; } >&2; }\n"
+            val process = ProcessBuilder("sh", "-c", stub + script).directory(dir).redirectErrorStream(true).start()
+            val output = process.inputStream.readBytes().decodeToString()
+            assertEquals(output, 0, process.waitFor())
+            // keystore.txt comes from the redirect in the base64 commands.
+            assertTrue(dir.list()!!.all { it == "keystore.txt" })
+            return output.split('\u0001').dropLast(1).map { it.split('\u0000').dropLast(1) }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private fun assertLiteralAlias(alias: String) {
+        val keytool = shellArguments("keytool", Snippets.keytool(alias, 1, KeyType.EC_P256)).single()
+        assertEquals("$alias.jks", keytool[keytool.indexOf("-keystore") + 1])
+        assertEquals(alias, keytool[keytool.indexOf("-alias") + 1])
+        assertEquals("-keyalg", keytool[keytool.indexOf("-alias") + 2])
+        assertEquals(
+            listOf(listOf("-w0", "$alias.jks"), listOf("-i", "$alias.jks", "-o", "keystore.txt")),
+            shellArguments("base64", Snippets.base64Commands(alias)),
+        )
+    }
+
+    @Test fun `alias with a space is one literal argument`() {
+        assertLiteralAlias("My Key")
+    }
+
+    @Test fun `alias with a single quote is one literal argument`() {
+        assertLiteralAlias("bob's key")
+        assertLiteralAlias("'; touch pwned; '")
+    }
+
+    @Test fun `alias with a semicolon is one literal argument`() {
+        assertLiteralAlias("key;touch pwned")
+    }
+
+    @Test fun `alias with command substitution is one literal argument`() {
+        assertLiteralAlias("$(touch pwned)")
+        assertLiteralAlias("`touch pwned`")
     }
 
     @Test fun `gradle snippet reads the prefixed names`() {
