@@ -18,6 +18,7 @@ jobs:
     outputs:
       name: ${{ steps.version.outputs.name }}
       stable: ${{ steps.version.outputs.stable }}
+      signed: ${{ env.HAS_KEY }}
     env:
       # Only used to decide what to do; the values reach Gradle in the build step.
       HAS_KEY: ${{ secrets.KEYSTORE != '' }}
@@ -112,6 +113,8 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
 
+  # The only job with a write token. It gets the finished APK and nothing else:
+  # no checkout, no build code and no signing secrets.
   release:
     needs: build
     # Never on pull requests: their ref is neither a tag nor main.
@@ -119,8 +122,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    env:
-      HAS_KEY: ${{ secrets.KEYSTORE != '' }}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -142,7 +143,7 @@ jobs:
 
       # Nightly builds are only published once they're signed with the real key.
       - name: Publish nightly build
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && env.HAS_KEY == 'true'
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.build.outputs.signed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           # There is no checkout in this job, so tell gh which repository to use.
