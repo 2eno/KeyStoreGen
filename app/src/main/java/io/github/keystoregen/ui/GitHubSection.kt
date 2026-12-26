@@ -118,7 +118,11 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
                     context,
                     title = "Add secrets to $target",
                     subtitle = "Confirm it's you to upload the signing key",
-                    onSuccess = { gh.uploadSecrets(keystore, target, secrets) },
+                    onSuccess = {
+                        // A generation or import may have finished while the prompt was open.
+                        if (vm.keystore === keystore) gh.uploadSecrets(keystore, target, secrets)
+                        else authError = "The key changed while you were confirming, so nothing was uploaded."
+                    },
                     onError = { authError = it },
                 )
             },

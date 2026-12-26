@@ -180,7 +180,7 @@ fun App(
                 actions = actions,
                 imp = imp,
                 onGenerate = {
-                    val generate = { vm.generate { error = it } }
+                    val generate = { vm.generate(onGenerated = gh::keyReplaced) { error = it } }
                     if (vm.keystore != null) pendingReplace = generate else generate()
                 },
                 onPickImport = {

@@ -2,6 +2,8 @@ package io.github.keystoregen.github
 
 import android.app.Application
 import androidx.lifecycle.viewModelScope
+import io.github.keystoregen.KeyType
+import io.github.keystoregen.MainViewModel
 import io.github.keystoregen.bitwarden.FakeHttpServer
 import io.github.keystoregen.testKeystore
 import java.util.Base64
@@ -326,6 +328,32 @@ class GitHubViewModelTest {
         vm.uploadSecrets(key, "o/r", listOf("A" to "value-of-A"))
         waitForIdle(vm)
 
+        assertEquals(Upload.Idle, vm.upload)
+    }
+
+    @Test
+    fun generatingANewKeyDuringTheCheckWritesNothing() {
+        val vm = signedIn()
+        val main = MainViewModel().apply { keyType = KeyType.EC_P256 }
+        val replaced = CountDownLatch(1)
+        val puts = CopyOnWriteArrayList<String>()
+        publicKeyRoute()
+        http.route("/repos/o/r/actions/secrets/A") {
+            puts += "A"
+            204 to ""
+        }
+        http.route("/repos/o/r/actions/secrets") {
+            main.generate(onGenerated = { vm.keyReplaced(); replaced.countDown() }) { throw it }
+            replaced.await(15, TimeUnit.SECONDS)
+            200 to """{"secrets":[]}"""
+        }
+
+        vm.uploadSecrets(key, "o/r", listOf("A" to "value-of-A"))
+        assertTrue(replaced.await(15, TimeUnit.SECONDS))
+        waitForIdle(vm)
+
+        assertNotNull(main.keystore)
+        assertTrue(puts.isEmpty())
         assertEquals(Upload.Idle, vm.upload)
     }
 
