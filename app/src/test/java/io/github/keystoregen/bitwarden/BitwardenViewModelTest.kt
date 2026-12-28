@@ -2,13 +2,20 @@ package io.github.keystoregen.bitwarden
 
 import android.app.Application
 import android.content.SharedPreferences
+import io.github.keystoregen.BitwardenExport
 import io.github.keystoregen.BitwardenExport.Kdf
+import io.github.keystoregen.SecretNames
+import io.github.keystoregen.SigningKeystore
+import io.github.keystoregen.testKeystore
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -46,6 +53,8 @@ class BitwardenViewModelTest {
         override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = NoPrefs()
     }
 
+    private val key = testKeystore()
+    private val newKey = testKeystore()
     private lateinit var http: FakeHttpServer
 
     @Before
@@ -81,5 +90,60 @@ class BitwardenViewModelTest {
         }
         assertTrue(vm.error.orEmpty(), vm.error.orEmpty().contains("1024 MiB"))
         assertNull(vm.session)
+    }
+
+    private fun signedIn(release: CountDownLatch = CountDownLatch(0), status: Int = 200): BitwardenViewModel {
+        http.route("/api/ciphers") {
+            release.await(10, TimeUnit.SECONDS)
+            status to """{"id":"cipher-1","message":"boom"}"""
+        }
+        val base = "http://127.0.0.1:${http.port}"
+        return BitwardenViewModel(FakeApplication()).also {
+            it.session = BitwardenSession(
+                BitwardenServer("$base/identity", "$base/api", "test"), "user@example.com", "token",
+                BitwardenExport.Key(ByteArray(32) { 1 }, ByteArray(32) { 2 }),
+            )
+        }
+    }
+
+    private fun BitwardenViewModel.save(keystore: SigningKeystore) = saveKeystore(keystore, "item", SecretNames(""))
+
+    private fun waitFor(what: String, condition: () -> Boolean) {
+        val end = System.currentTimeMillis() + 15_000
+        while (!condition() && System.currentTimeMillis() < end) Thread.sleep(5)
+        assertTrue("timed out: $what", condition())
+    }
+
+    @Test
+    fun finishedSaveIsNotShownForAReplacedKey() {
+        val vm = signedIn()
+        vm.save(key)
+        waitFor("save") { vm.saveFor(key) is VaultSave.Saved }
+
+        assertEquals(VaultSave.Idle, vm.saveFor(newKey))
+    }
+
+    @Test
+    fun saveFinishingAfterTheKeyWasReplacedIsNotShownForTheNewKey() {
+        val release = CountDownLatch(1)
+        val vm = signedIn(release)
+        vm.save(key)
+
+        assertEquals(VaultSave.Saving, vm.saveFor(newKey))
+        assertTrue(vm.isForPreviousKey(newKey))
+        release.countDown()
+        waitFor("save") { vm.saveFor(key) is VaultSave.Saved }
+
+        assertEquals(VaultSave.Idle, vm.saveFor(newKey))
+    }
+
+    @Test
+    fun failedSaveOfAReplacedKeyIsKeptAndLabelled() {
+        val vm = signedIn(status = 500)
+        vm.save(key)
+        waitFor("save") { vm.saveFor(key) is VaultSave.Failed }
+
+        assertEquals(false, (vm.saveFor(key) as VaultSave.Failed).previousKey)
+        assertEquals(true, (vm.saveFor(newKey) as VaultSave.Failed).previousKey)
     }
 }

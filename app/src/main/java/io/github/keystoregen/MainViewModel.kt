@@ -109,7 +109,8 @@ class MainViewModel : ViewModel() {
     val canExport get() = !exporting && keystore != null &&
         filePassword.length >= KeystoreGenerator.MIN_PASSWORD_LENGTH && filePassword == filePasswordConfirm
 
-    fun generate(onError: (Throwable) -> Unit) {
+    /** [onGenerated] runs once the new key has taken the current one's place, not if generation fails. */
+    fun generate(onGenerated: () -> Unit = {}, onError: (Throwable) -> Unit) {
         val years = years ?: return
         val alias = alias.trim()
         val password = if (customPassword) password else KeystoreGenerator.randomPassword()
@@ -128,7 +129,10 @@ class MainViewModel : ViewModel() {
                 withContext(Dispatchers.Default) {
                     KeystoreGenerator.generate(alias, password, subject, years, type)
                 }
-            }.onSuccess { keystore = it }.onFailure(onError)
+            }.onSuccess {
+                keystore = it
+                onGenerated()
+            }.onFailure(onError)
             generating = false
         }
     }

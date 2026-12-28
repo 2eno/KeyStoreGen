@@ -67,9 +67,8 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
 
     if (gh.token == null) {
         // After a rejected token: an interrupted upload reports what it wrote, otherwise just say why.
-        val failed = gh.upload as? Upload.Failed
+        val failed = gh.uploadFor(keystore) as? Upload.Failed
         if (failed != null) {
-            PreviousKeyNote(gh)
             UploadStatus(failed, total = 4, onOpen = {})
         } else {
             gh.signOutReason?.let { Note(it, Icons.Outlined.ErrorOutline, warning = true) }
@@ -93,7 +92,7 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
             )
             TextButton(onClick = gh::signOut) { Text("Sign out") }
         }
-        val upload = gh.upload
+        val upload = gh.uploadFor(keystore)
         // Not while writing: the running upload's progress and report are about this repository.
         RepoSelector(
             repo,
@@ -119,7 +118,11 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
                     context,
                     title = "Add secrets to $target",
                     subtitle = "Confirm it's you to upload the signing key",
-                    onSuccess = { gh.uploadSecrets(target, secrets) },
+                    onSuccess = {
+                        // A generation or import may have finished while the prompt was open.
+                        if (vm.keystore === keystore) gh.uploadSecrets(keystore, target, secrets)
+                        else authError = "The key changed while you were confirming, so nothing was uploaded."
+                    },
                     onError = { authError = it },
                 )
             },
@@ -151,7 +154,9 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
             )
         }
         authError?.let { Note(it, Icons.Outlined.ErrorOutline, warning = true) }
-        PreviousKeyNote(gh)
+        if (busy && gh.isForPreviousKey(keystore)) {
+            Note("This upload is for your previous key, not the current one.", Icons.Outlined.ErrorOutline, warning = true)
+        }
         UploadStatus(upload, total = 4, onOpen = { actions.openUrl("https://github.com/$it/settings/secrets/actions") })
     }
 
@@ -162,7 +167,7 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
     if (showPicker) {
         RepoPickerDialog(gh, onPick = { vm.repository = it; showPicker = false; gh.dismissUpload() }, onDismiss = { showPicker = false })
     }
-    (gh.upload as? Upload.ConfirmOverwrite)?.let { confirm ->
+    (gh.uploadFor(keystore) as? Upload.ConfirmOverwrite)?.let { confirm ->
         AlertDialog(
             onDismissRequest = gh::dismissUpload,
             icon = { Icon(Icons.Outlined.ErrorOutline, null) },
@@ -175,21 +180,12 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
             },
             confirmButton = {
                 TextButton(onClick = {
-                    gh.uploadSecrets(confirm.repo, keystore.secrets(vm.secretNames).map { it.name to it.value }, overwrite = true)
+                    gh.uploadSecrets(keystore, confirm.repo, keystore.secrets(vm.secretNames).map { it.name to it.value }, overwrite = true)
                 }) { Text("Replace") }
             },
             dismissButton = { TextButton(onClick = gh::dismissUpload) { Text("Cancel") } },
         )
     }
-}
-
-@Composable
-private fun PreviousKeyNote(gh: GitHubViewModel) {
-    if (!gh.uploadIsForPreviousKey) return
-    Note(
-        "This upload is for the key you had before importing, not the one shown now.",
-        Icons.Outlined.ErrorOutline, warning = true,
-    )
 }
 
 @Composable
@@ -243,11 +239,15 @@ private fun UploadStatus(upload: Upload, total: Int, onOpen: (String) -> Unit) {
 
 internal fun failureNote(failed: Upload.Failed): String {
     if (failed.missing.isEmpty()) return failed.message
-    return listOf(
+    val count = failed.written.size + failed.missing.size
+    return listOfNotNull(
+        "The upload of your previous key to ${failed.repo} failed. It may now be only partly set up."
+            .takeIf { failed.previousKey },
         failed.message,
         "Written: ${failed.written.joinToString().ifEmpty { "none" }}",
         "Not confirmed: ${failed.missing.joinToString()}",
-        "Retrying writes all ${failed.written.size + failed.missing.size} again.",
+        if (failed.previousKey) "Uploading again writes all $count with the current key."
+        else "Retrying writes all $count again.",
     ).joinToString("\n")
 }
 
