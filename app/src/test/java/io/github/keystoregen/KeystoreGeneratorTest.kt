@@ -6,6 +6,7 @@ import java.security.PrivateKey
 import java.security.Signature
 import java.security.cert.X509Certificate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -90,5 +91,73 @@ class KeystoreGeneratorTest {
             KeystoreGenerator.generate("a", "x".repeat(min - 1), Subject("X"), 1, KeyType.EC_P256)
         }
         assertTrue(e.message!!.contains("$min"))
+    }
+
+    private fun gen(
+        alias: String = "a",
+        password: String = "secret-password",
+        subject: Subject = Subject("X"),
+        years: Int = 1,
+    ) = KeystoreGenerator.generate(alias, password, subject, years, KeyType.EC_P256)
+
+    private fun assertRejected(message: String, block: () -> Unit) {
+        val e = assertThrows(IllegalArgumentException::class.java) { block() }
+        assertEquals(message, e.message)
+    }
+
+    @Test
+    fun blankAliasIsRejected() {
+        for (alias in listOf("", " ", "\t\n")) {
+            assertRejected("The alias is empty") { gen(alias = alias) }
+        }
+    }
+
+    @Test
+    fun oneCharacterAliasIsAccepted() {
+        assertEquals("a", gen(alias = "a").alias)
+    }
+
+    @Test
+    fun passwordShorterThanMinimumIsRejected() {
+        val min = KeystoreGenerator.MIN_PASSWORD_LENGTH
+        val message = "The password needs at least $min characters"
+        assertRejected(message) { gen(password = "") }
+        assertRejected(message) { gen(password = "x".repeat(min - 1)) }
+    }
+
+    @Test
+    fun passwordOfExactlyMinimumLengthOpensTheKeystore() {
+        val password = "x".repeat(KeystoreGenerator.MIN_PASSWORD_LENGTH)
+        val generated = gen(password = password)
+        assertTrue(load(generated).getKey("a", password.toCharArray()) is PrivateKey)
+    }
+
+    @Test
+    fun blankCommonNameIsRejected() {
+        for (cn in listOf("", "   ")) {
+            assertRejected("The certificate name is empty") { gen(subject = Subject(cn, organization = "Me")) }
+        }
+    }
+
+    @Test
+    fun singleCharacterCommonNameIsAccepted() {
+        val cert = load(gen(subject = Subject("Z"))).getCertificate("a") as X509Certificate
+        assertEquals("CN=Z", cert.subjectX500Principal.name)
+    }
+
+    @Test
+    fun validityOutsideOneToThousandYearsIsRejected() {
+        for (years in listOf(Int.MIN_VALUE, -1, 0, 1001, Int.MAX_VALUE)) {
+            assertRejected("The validity must be 1 to 1000 years") { gen(years = years) }
+        }
+    }
+
+    @Test
+    fun validityBoundariesAreAccepted() {
+        for (years in listOf(1, 1000)) {
+            val cert = load(gen(years = years)).getCertificate("a") as X509Certificate
+            val lifetimeYears = (cert.notAfter.time - cert.notBefore.time) / (365.25 * 24 * 3600 * 1000)
+            assertEquals(years.toDouble(), lifetimeYears, 1.0)
+        }
     }
 }
