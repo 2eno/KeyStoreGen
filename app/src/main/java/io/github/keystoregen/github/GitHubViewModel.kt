@@ -53,6 +53,10 @@ class GitHubViewModel @JvmOverloads constructor(
     /** The token being typed into the sign-in dialog. Held here so it never enters saved instance state. */
     var typedToken by mutableStateOf("")
 
+    /** The current token couldn't be stored, so this sign-in ends with the app process. */
+    var signInNotSaved by mutableStateOf(false)
+        private set
+
     var deviceCode by mutableStateOf<DeviceCode?>(null)
         private set
     var signingIn by mutableStateOf(false)
@@ -152,7 +156,7 @@ class GitHubViewModel @JvmOverloads constructor(
 
     private suspend fun finishSignIn(newToken: String) {
         val name = io { GitHubApi.user(newToken) }
-        store.save(newToken)
+        signInNotSaved = !store.save(newToken)
         signOutReason = null
         token = newToken
         typedToken = ""
@@ -165,6 +169,7 @@ class GitHubViewModel @JvmOverloads constructor(
         reposJob?.cancel()
         uploadJob?.cancel()
         store.clear()
+        signInNotSaved = false
         token = null
         login = null
         repos = emptyList()

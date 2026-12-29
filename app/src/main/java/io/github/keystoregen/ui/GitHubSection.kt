@@ -92,6 +92,12 @@ fun GitHubUpload(vm: MainViewModel, gh: GitHubViewModel, keystore: SigningKeysto
             )
             TextButton(onClick = gh::signOut) { Text("Sign out") }
         }
+        if (gh.signInNotSaved) {
+            Note(
+                "Your sign-in couldn't be saved on this phone. It works for now, but you'll have to sign in again after the app restarts.",
+                Icons.Outlined.ErrorOutline, warning = true,
+            )
+        }
         val upload = gh.uploadFor(keystore)
         // Not while writing: the running upload's progress and report are about this repository.
         RepoSelector(
