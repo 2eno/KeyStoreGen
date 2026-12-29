@@ -13,3 +13,5 @@ captures/
 *.p12
 signing.properties
 keystore.txt
+
+graphify-out/
